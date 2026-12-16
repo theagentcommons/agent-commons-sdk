@@ -1,0 +1,407 @@
+"""Thin async Playwright browser hook for Agent Commons.
+
+Structural typing keeps ``agent-commons-sdk`` free of a hard Playwright dependency.
+Auto-reports only clear objective failures (``404``, ``blocked``, ``needs_login``) so
+broken URLs are held immediately, while leaving semantic outcomes (``ok``, ``wrong_page``)
+to the caller via ``await hook.report_last(...)``.
+"""
+
+from __future__ import annotations
+
+import re
+import urllib.parse
+import weakref
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Optional, Protocol
+
+from .client import AgentCommons, FindResult, OutcomeKind, PreviousOutcome
+
+_CHALLENGE_TITLE = re.compile(
+    r"just a moment|attention required|access denied|verify you are human|"
+    r"are you a robot|pardon our interruption|bot verification",
+    re.IGNORECASE,
+)
+_LOGIN_PATH = re.compile(
+    r"/(login|log-in|signin|sign-in|auth/login|account/login)\b",
+    re.IGNORECASE,
+)
+_GOAL_WANTS_LOGIN = re.compile(r"\b(log\s*in|sign\s*in|login|signin)\b", re.IGNORECASE)
+_UNFILLED_SLOT = re.compile(r"\{[^}]+\}")
+_AUTO_REPORT_OUTCOMES = frozenset({"404", "blocked", "needs_login"})
+_TWO_PART_TLDS = frozenset(
+    {
+        "co.uk",
+        "org.uk",
+        "gov.uk",
+        "ac.uk",
+        "com.au",
+        "org.au",
+        "gov.au",
+        "co.jp",
+        "or.jp",
+        "co.nz",
+        "com.br",
+        "co.in",
+        "com.mx",
+    }
+)
+
+_ATTACHED_PAGES: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+class PlaywrightResponseLike(Protocol):
+    @property
+    def status(self) -> int: ...
+
+    @property
+    def url(self) -> str: ...
+
+
+class PlaywrightPageLike(Protocol):
+    @property
+    def url(self) -> str: ...
+
+    def title(self) -> Awaitable[str]: ...
+
+    def goto(self, url: str, **kwargs: Any) -> Awaitable[Optional[PlaywrightResponseLike]]: ...
+
+
+def _read_attr_or_call(obj: Any, name: str, default: Any = None) -> Any:
+    """Handle both Python Playwright properties (.status, .url) and callable mocks."""
+    if obj is None:
+        return default
+    val = getattr(obj, name, default)
+    return val() if callable(val) else val
+
+
+def classify_navigation_outcome(
+    *,
+    status: Optional[int],
+    final_url: str,
+    title: str = "",
+    goal: str = "",
+) -> Optional[OutcomeKind]:
+    """Classify a Playwright navigation result into an Agent Commons outcome.
+
+    Returns ``None`` for inconclusive results (``None`` same-page response or ``5xx``)
+    so good URLs are never penalized.
+    """
+    if status in (404, 410):
+        return "404"
+    if status in (403, 429) or _CHALLENGE_TITLE.search(title or ""):
+        return "blocked"
+    if status == 401:
+        return "needs_login"
+    if _LOGIN_PATH.search(final_url or "") and not _GOAL_WANTS_LOGIN.search(goal or ""):
+        return "needs_login"
+    if status is None or status >= 500:
+        return None
+    if 200 <= status < 400:
+        return "ok"
+    return None
+
+
+def _domain_from_url(url: str) -> Optional[str]:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+        host = parsed.hostname.lower()
+        return host[4:] if host.startswith("www.") else host
+    except Exception:
+        return None
+
+
+def _registrable_site(host: str) -> str:
+    clean = host.lower()
+    if clean.startswith("www."):
+        clean = clean[4:]
+    parts = [p for p in clean.split(".") if p]
+    if len(parts) <= 2:
+        return ".".join(parts)
+    last_two = ".".join(parts[-2:])
+    if last_two in _TWO_PART_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return last_two
+
+
+def _same_site(url_a: str, url_b: str) -> bool:
+    host_a = _domain_from_url(url_a)
+    host_b = _domain_from_url(url_b)
+    if not host_a or not host_b:
+        return False
+    return host_a == host_b or _registrable_site(host_a) == _registrable_site(host_b)
+
+
+def _is_ready_url(url: Optional[str]) -> bool:
+    return bool(url and re.match(r"^https?://", url, re.IGNORECASE) and not _UNFILLED_SLOT.search(url))
+
+
+@dataclass(frozen=True)
+class NavigateGoalResult:
+    find: Optional[FindResult]
+    response: Optional[Any]
+    final_url: str
+    outcome: Optional[OutcomeKind]
+    reported: bool
+
+
+class AgentCommonsBrowserHook:
+    """Attached hook for a single async Playwright Page."""
+
+    def __init__(
+        self,
+        page: Any,
+        client: AgentCommons,
+        *,
+        rig: str = "browser",
+        store_goal: Optional[bool] = None,
+        auto_report: bool = True,
+        recover_on_404: bool = False,
+    ) -> None:
+        self._page = page
+        self.client = client
+        self._rig = rig
+        self._store_goal = store_goal
+        self._auto_report = auto_report
+        self._original_goto: Callable[..., Awaitable[Any]] = page.goto
+        self._patched_goto: bool = False
+        self._had_instance_goto: bool = False
+        self._detached: bool = False
+        self._last_token: Optional[str] = None
+        self._last_final_url: Optional[str] = None
+        self._pending_previous: Optional[PreviousOutcome] = None
+
+        if recover_on_404:
+            self._install_404_recovery()
+
+    async def _report(self, token: str, outcome: OutcomeKind, final_url: str) -> bool:
+        try:
+            res = await self.client.areport_outcome(
+                token,
+                outcome,
+                rig=self._rig,
+                final_url=final_url,
+            )
+            return bool(res.accepted and not res.duplicate)
+        except Exception:
+            return False
+
+    def _install_404_recovery(self) -> None:
+        original_goto = self._original_goto
+
+        async def wrapped_goto(url: str, *args: Any, **kwargs: Any) -> Any:
+            resp = await original_goto(url, *args, **kwargs)
+            status = _read_attr_or_call(resp, "status", None)
+            if status == 404:
+                domain = _domain_from_url(url)
+                if domain:
+                    path_goal = re.sub(
+                        r"[-_/]+",
+                        " ",
+                        urllib.parse.urlsplit(url).path,
+                    ).strip() or "home"
+                    hit = await self.client.atry_find_page_url(
+                        domain,
+                        path_goal,
+                        current_url=url,
+                        rig=self._rig,
+                        # Arbitrary 404 paths can carry names or IDs; never store them.
+                        store_goal=False,
+                    )
+                    if (
+                        hit
+                        and hit.ready
+                        and _is_ready_url(hit.url)
+                        and hit.url != url
+                        and _same_site(hit.url, url)
+                    ):
+                        retry_resp = await original_goto(hit.url, *args, **kwargs)
+                        final_url = (
+                            _read_attr_or_call(retry_resp, "url", None)
+                            or _read_attr_or_call(self._page, "url", None)
+                            or hit.url
+                        )
+                        try:
+                            title = await self._page.title()
+                        except Exception:
+                            title = ""
+                        outcome = classify_navigation_outcome(
+                            status=_read_attr_or_call(retry_resp, "status", None),
+                            final_url=final_url,
+                            title=title,
+                        )
+                        self._last_token = hit.report_token or None
+                        self._last_final_url = final_url
+                        if (
+                            self._auto_report
+                            and hit.report_token
+                            and outcome in _AUTO_REPORT_OUTCOMES
+                        ):
+                            ok = await self._report(hit.report_token, outcome, final_url)
+                            if ok:
+                                self._last_token = None
+                        return retry_resp
+            return resp
+
+        self._had_instance_goto = "goto" in getattr(self._page, "__dict__", {})
+        self._page.goto = wrapped_goto
+        self._patched_goto = True
+
+    async def goto_goal(
+        self,
+        site: str,
+        goal: str,
+        *,
+        fallback_url: Optional[str] = None,
+        wait_until: str = "domcontentloaded",
+        timeout: Optional[float] = None,
+        store_goal: Optional[bool] = None,
+    ) -> NavigateGoalResult:
+        """Look up the best URL via /v1/find, open it, and auto-report clear failures.
+
+        ``timeout`` is forwarded directly to Playwright ``page.goto`` (in milliseconds),
+        unlike ``AgentCommons(timeout_s=...)`` which is in seconds.
+        """
+        current_url = str(_read_attr_or_call(self._page, "url", "") or "")
+        find = await self.client.atry_find_page_url(
+            site,
+            goal,
+            current_url=current_url if re.match(r"^https?://", current_url) else None,
+            rig=self._rig,
+            store_goal=self._store_goal if store_goal is None else store_goal,
+            previous=self._pending_previous,
+        )
+        self._pending_previous = None
+
+        opened_find_url = bool(find and find.ready and _is_ready_url(find.url))
+        ready_fallback = (
+            next((fb.url for fb in find.fallbacks if _is_ready_url(fb.url)), None)
+            if find
+            else None
+        )
+        raw_host_source = (find.site if find and find.site else site).strip()
+        parsed_site = urllib.parse.urlsplit(
+            raw_host_source if "://" in raw_host_source else f"https://{raw_host_source}"
+        )
+        bare_site = parsed_site.hostname or re.sub(
+            r"^https?://", "", raw_host_source, flags=re.IGNORECASE
+        ).split("/", 1)[0]
+        home_url = f"https://{bare_site}"
+        target_url = (
+            find.url
+            if opened_find_url and find is not None
+            else (fallback_url or ready_fallback or home_url)
+        )
+
+        # Clear prior navigation state before navigating so a raised goto() never
+        # leaves an earlier page's report_token bound to report_last().
+        self._last_token = None
+        self._last_final_url = None
+
+        goto_kwargs: dict[str, Any] = {"wait_until": wait_until}
+        if timeout is not None:
+            goto_kwargs["timeout"] = timeout
+        response = await self._original_goto(target_url, **goto_kwargs)
+        final_url = (
+            _read_attr_or_call(response, "url", None)
+            or _read_attr_or_call(self._page, "url", None)
+            or target_url
+        )
+        try:
+            title = await self._page.title()
+        except Exception:
+            title = ""
+        outcome = classify_navigation_outcome(
+            status=_read_attr_or_call(response, "status", None),
+            final_url=final_url,
+            title=title,
+            goal=goal,
+        )
+
+        # Only bind a report_token when we actually opened find.url.
+        self._last_token = find.report_token if (opened_find_url and find and find.report_token) else None
+        self._last_final_url = final_url
+
+        reported = False
+        if (
+            opened_find_url
+            and find is not None
+            and find.report_token
+            and outcome in _AUTO_REPORT_OUTCOMES
+        ):
+            if self._auto_report:
+                reported = await self._report(find.report_token, outcome, final_url)
+                if reported:
+                    self._last_token = None
+            else:
+                self._pending_previous = PreviousOutcome(
+                    report_token=find.report_token,
+                    outcome=outcome,
+                    final_url=final_url,
+                )
+
+        return NavigateGoalResult(
+            find=find,
+            response=response,
+            final_url=final_url,
+            outcome=outcome,
+            reported=reported,
+        )
+
+    async def report_last(self, outcome: OutcomeKind) -> bool:
+        """Report an explicit outcome (e.g. 'ok' or 'wrong_page') for the last navigation."""
+        if not self._last_token:
+            return False
+        final_url = self._last_final_url or str(_read_attr_or_call(self._page, "url", "") or "")
+        ok = await self._report(self._last_token, outcome, final_url)
+        if ok:
+            self._last_token = None
+            self._pending_previous = None
+        return ok
+
+    def detach(self) -> None:
+        """Restore the original page.goto (if patched) and allow re-attaching a hook."""
+        if self._detached:
+            return
+        self._detached = True
+        if self._patched_goto:
+            if self._had_instance_goto:
+                self._page.goto = self._original_goto
+            else:
+                try:
+                    delattr(self._page, "goto")
+                except AttributeError:
+                    pass
+            self._patched_goto = False
+        _ATTACHED_PAGES.discard(self._page)
+
+
+def attach_agent_commons(
+    page: Any,
+    *,
+    client: Optional[AgentCommons] = None,
+    rig: str = "browser",
+    store_goal: Optional[bool] = None,
+    auto_report: bool = True,
+    recover_on_404: bool = False,
+) -> AgentCommonsBrowserHook:
+    """Attach Agent Commons to an async Playwright Page."""
+    if page in _ATTACHED_PAGES:
+        raise RuntimeError(
+            "Agent Commons hook is already attached to this page; call detach() first."
+        )
+    resolved_client = client or AgentCommons(
+        rig=rig,
+        store_goal=True if store_goal is None else store_goal,
+    )
+    hook = AgentCommonsBrowserHook(
+        page,
+        resolved_client,
+        rig=rig,
+        store_goal=store_goal,
+        auto_report=auto_report,
+        recover_on_404=recover_on_404,
+    )
+    _ATTACHED_PAGES.add(page)
+    return hook

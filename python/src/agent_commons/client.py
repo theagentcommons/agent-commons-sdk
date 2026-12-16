@@ -1,0 +1,419 @@
+"""Zero-dependency HTTP client for Agent Commons."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
+
+__version__ = "0.2.0"
+
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+OutcomeKind = Literal["ok", "404", "blocked", "wrong_page", "needs_login"]
+
+TransportFn = Callable[
+    [str, str, Dict[str, str], Optional[bytes], float],
+    Tuple[int, bytes],
+]
+
+
+def _as_str(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _as_int(value: Any) -> int:
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def sanitize_current_url(raw: Optional[str]) -> Optional[str]:
+    """Strip credentials, query string, and fragment so tokens or PII are never sent in URL fields."""
+    if not raw:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+        host = parsed.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        port = parsed.port
+        authority = f"{host}:{port}" if port is not None else host
+        path = parsed.path or "/"
+        return f"{parsed.scheme}://{authority}{path}"
+    except Exception:
+        return None
+
+
+@dataclass(frozen=True)
+class FallbackPage:
+    url: str
+    title: str = ""
+
+
+@dataclass(frozen=True)
+class FindResult:
+    site: str
+    mapped: bool
+    way_in: str
+    url: str
+    ready: bool
+    notes: str
+    fallbacks: List[FallbackPage] = field(default_factory=list)
+    report_token: str = ""
+    report_url: str = ""
+    cached: bool = False
+    took_ms: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "FindResult":
+        raw_fallbacks = data.get("fallbacks")
+        fallbacks = [
+            FallbackPage(url=_as_str(item.get("url")), title=_as_str(item.get("title")))
+            for item in (raw_fallbacks if isinstance(raw_fallbacks, list) else [])
+            if isinstance(item, dict) and item.get("url")
+        ]
+        return cls(
+            site=_as_str(data.get("site")),
+            mapped=bool(data.get("mapped", False)),
+            way_in=_as_str(data.get("way_in")),
+            url=_as_str(data.get("url")),
+            ready=bool(data.get("ready", False)),
+            notes=_as_str(data.get("notes")),
+            fallbacks=fallbacks,
+            report_token=_as_str(data.get("report_token")),
+            report_url=_as_str(data.get("report_url")),
+            cached=bool(data.get("cached", False)),
+            took_ms=_as_int(data.get("took_ms")),
+        )
+
+
+@dataclass(frozen=True)
+class ReportResult:
+    accepted: bool
+    duplicate: bool = False
+    held: bool = False
+    reason: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ReportResult":
+        raw_reason = data.get("reason")
+        if raw_reason is None:
+            raw_reason = data.get("error")
+        return cls(
+            accepted=bool(data.get("accepted", False)),
+            duplicate=bool(data.get("duplicate", False)),
+            held=bool(data.get("held", False)),
+            reason=str(raw_reason) if raw_reason is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class PreviousOutcome:
+    report_token: str
+    outcome: OutcomeKind
+    final_url: Optional[str] = None
+
+    def to_payload(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "report_token": self.report_token,
+            "outcome": self.outcome,
+        }
+        clean_url = sanitize_current_url(self.final_url)
+        if clean_url:
+            payload["final_url"] = clean_url
+        return payload
+
+
+def _default_transport(
+    method: str,
+    url: str,
+    headers: Dict[str, str],
+    body: Optional[bytes],
+    timeout_s: float,
+) -> Tuple[int, bytes]:
+    req = urllib.request.Request(url=url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return int(resp.status), resp.read(_MAX_RESPONSE_BYTES)
+    except urllib.error.HTTPError as err:
+        try:
+            payload = err.read(_MAX_RESPONSE_BYTES)
+        except Exception:
+            payload = b""
+        finally:
+            try:
+                err.close()
+            except Exception:
+                pass
+        return int(err.code), payload
+
+
+class AgentCommons:
+    """Zero-dependency sync + async client for Agent Commons.
+
+    Goals are stored redacted by default (never published) to improve site
+    coverage; pass ``store_goal=False`` here or per call to opt out completely.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://agent-commons.org",
+        api_key: Optional[str] = None,
+        agent: Optional[str] = None,
+        rig: Optional[str] = None,
+        store_goal: bool = True,
+        timeout_s: float = 5.0,
+        timeout: Optional[float] = None,
+        transport: Optional[TransportFn] = None,
+    ) -> None:
+        cleaned_base = base_url.strip().rstrip("/")
+        parsed_base = urllib.parse.urlsplit(cleaned_base)
+        if parsed_base.scheme not in ("http", "https") or not parsed_base.hostname:
+            raise ValueError("base_url must be an http:// or https:// URL")
+        self.base_url = cleaned_base
+        self.api_key = api_key
+        self.default_agent = agent
+        self.default_rig = rig
+        self.default_store_goal = store_goal
+        self.timeout_s = timeout if timeout is not None else timeout_s
+        self._transport: TransportFn = transport or _default_transport
+
+    def _headers(
+        self,
+        accept: str = "application/json",
+        *,
+        include_content_type: bool = True,
+        include_auth: bool = True,
+    ) -> Dict[str, str]:
+        headers = {
+            "accept": accept,
+            "user-agent": f"agent-commons-sdk-python/{__version__}",
+        }
+        if include_content_type:
+            headers["content-type"] = "application/json"
+        if include_auth and self.api_key:
+            headers["authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def find_page_url(
+        self,
+        site: str,
+        goal: str,
+        *,
+        current_url: Optional[str] = None,
+        agent: Optional[str] = None,
+        rig: Optional[str] = None,
+        store_goal: Optional[bool] = None,
+        previous: Optional[PreviousOutcome] = None,
+    ) -> FindResult:
+        """Resolve the best direct URL and access lane ('way_in') for (site, goal)."""
+        payload: Dict[str, Any] = {
+            "site": site,
+            "goal": goal,
+            "store_goal": self.default_store_goal if store_goal is None else store_goal,
+        }
+        clean_current = sanitize_current_url(current_url)
+        if clean_current:
+            payload["current_url"] = clean_current
+        resolved_agent = agent if agent is not None else self.default_agent
+        if resolved_agent:
+            payload["agent"] = resolved_agent
+        resolved_rig = rig if rig is not None else self.default_rig
+        if resolved_rig:
+            payload["rig"] = resolved_rig
+        if previous is not None:
+            payload["previous"] = previous.to_payload()
+
+        body = json.dumps(payload).encode("utf-8")
+        status, raw = self._transport(
+            "POST",
+            f"{self.base_url}/v1/find",
+            self._headers(),
+            body,
+            self.timeout_s,
+        )
+        if status < 200 or status >= 300:
+            detail = raw.decode("utf-8", errors="replace").strip()[:500]
+            raise RuntimeError(f"Agent Commons /v1/find failed ({status}): {detail}")
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception as err:
+            raise RuntimeError("Agent Commons /v1/find returned invalid JSON") from err
+        if not isinstance(parsed, dict):
+            raise RuntimeError("Agent Commons /v1/find returned unexpected JSON payload")
+        return FindResult.from_dict(parsed)
+
+    def try_find_page_url(
+        self,
+        site: str,
+        goal: str,
+        *,
+        current_url: Optional[str] = None,
+        agent: Optional[str] = None,
+        rig: Optional[str] = None,
+        store_goal: Optional[bool] = None,
+        previous: Optional[PreviousOutcome] = None,
+    ) -> Optional[FindResult]:
+        """Fail-open variant: returns None on timeout or HTTP error so browsing never crashes."""
+        try:
+            return self.find_page_url(
+                site,
+                goal,
+                current_url=current_url,
+                agent=agent,
+                rig=rig,
+                store_goal=store_goal,
+                previous=previous,
+            )
+        except Exception:
+            return None
+
+    def report_outcome(
+        self,
+        report_token: str,
+        outcome: OutcomeKind,
+        *,
+        rig: Optional[str] = None,
+        final_url: Optional[str] = None,
+    ) -> ReportResult:
+        """Report whether a suggested URL worked. Always fail-safe; never raises."""
+        payload: Dict[str, Any] = {
+            "report_token": report_token,
+            "outcome": outcome,
+        }
+        resolved_rig = rig if rig is not None else self.default_rig
+        if resolved_rig:
+            payload["rig"] = resolved_rig
+        clean_final = sanitize_current_url(final_url)
+        if clean_final:
+            payload["final_url"] = clean_final
+
+        try:
+            status, raw = self._transport(
+                "POST",
+                f"{self.base_url}/v1/report",
+                self._headers(),
+                json.dumps(payload).encode("utf-8"),
+                self.timeout_s,
+            )
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    if "accepted" in parsed:
+                        return ReportResult.from_dict(parsed)
+                    err_msg = parsed.get("error") or parsed.get("reason")
+                    if err_msg is not None:
+                        return ReportResult(accepted=False, reason=str(err_msg))
+            except Exception:
+                pass
+            return ReportResult(accepted=False, reason=f"HTTP {status}")
+        except Exception as err:
+            return ReportResult(accepted=False, reason=str(err) or "network error")
+
+    def get_site_summary(self, site: str) -> Optional[str]:
+        """Fetch the public markdown summary page (/p/<domain>.md); fails open to None."""
+        raw_site = site.strip()
+        if not raw_site:
+            return None
+        candidate = raw_site if "://" in raw_site else f"https://{raw_site}"
+        try:
+            host = urllib.parse.urlsplit(candidate).hostname or ""
+        except Exception:
+            return None
+        clean = host.lower().strip(".")
+        if clean.startswith("www."):
+            clean = clean[4:]
+        if not clean:
+            return None
+        try:
+            encoded = urllib.parse.quote(clean, safe="")
+            status, raw = self._transport(
+                "GET",
+                f"{self.base_url}/p/{encoded}.md",
+                self._headers(
+                    accept="text/markdown",
+                    include_content_type=False,
+                    include_auth=False,
+                ),
+                None,
+                self.timeout_s,
+            )
+            return raw.decode("utf-8", errors="replace") if 200 <= status < 300 else None
+        except Exception:
+            return None
+
+    # Async wrappers using asyncio.to_thread so async Playwright / browser-use never block.
+
+    async def afind_page_url(
+        self,
+        site: str,
+        goal: str,
+        *,
+        current_url: Optional[str] = None,
+        agent: Optional[str] = None,
+        rig: Optional[str] = None,
+        store_goal: Optional[bool] = None,
+        previous: Optional[PreviousOutcome] = None,
+    ) -> FindResult:
+        return await asyncio.to_thread(
+            self.find_page_url,
+            site,
+            goal,
+            current_url=current_url,
+            agent=agent,
+            rig=rig,
+            store_goal=store_goal,
+            previous=previous,
+        )
+
+    async def atry_find_page_url(
+        self,
+        site: str,
+        goal: str,
+        *,
+        current_url: Optional[str] = None,
+        agent: Optional[str] = None,
+        rig: Optional[str] = None,
+        store_goal: Optional[bool] = None,
+        previous: Optional[PreviousOutcome] = None,
+    ) -> Optional[FindResult]:
+        return await asyncio.to_thread(
+            self.try_find_page_url,
+            site,
+            goal,
+            current_url=current_url,
+            agent=agent,
+            rig=rig,
+            store_goal=store_goal,
+            previous=previous,
+        )
+
+    async def areport_outcome(
+        self,
+        report_token: str,
+        outcome: OutcomeKind,
+        *,
+        rig: Optional[str] = None,
+        final_url: Optional[str] = None,
+    ) -> ReportResult:
+        return await asyncio.to_thread(
+            self.report_outcome,
+            report_token,
+            outcome,
+            rig=rig,
+            final_url=final_url,
+        )
+
+    async def aget_site_summary(self, site: str) -> Optional[str]:
+        return await asyncio.to_thread(self.get_site_summary, site)

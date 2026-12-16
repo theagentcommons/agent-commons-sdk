@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-commons-sdk"
+version = "0.2.0"
+description = "Zero-dependency Python client, async Playwright hook, and browser-use / LangChain helpers for Agent Commons"
+authors = [{ name = "Agent Commons", email = "hello@agent-commons.org" }]
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+keywords = ["ai-agents", "browser-agent", "playwright", "browser-use", "langchain", "mcp", "agent-commons"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://agent-commons.org"
+Documentation = "https://agent-commons.org/try"
+Repository = "https://github.com/theagentcommons/agent-commons-sdk"
+Privacy = "https://agent-commons.org/privacy"
+Terms = "https://agent-commons.org/terms"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agent_commons = ["py.typed"]

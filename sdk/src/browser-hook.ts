@@ -1,0 +1,303 @@
+// Thin Playwright browser hook for Agent Commons v2.
+// Structural Playwright types keep @theagentcommons/sdk free of a hard playwright dependency.
+// Wraps navigation to call /v1/find before opening pages and auto-reports objective failures
+// (404 / blocked / needs_login) so broken URLs are held immediately, while leaving
+// semantic outcomes (ok / wrong_page) to the caller via hook.reportLast().
+import { AgentCommons, type ClientOptions, type FindResult, type OutcomeKind } from "./index.js";
+
+export interface PlaywrightResponseLike {
+  status(): number;
+  url(): string;
+}
+
+export interface PlaywrightPageLike {
+  url(): string;
+  title(): Promise<string>;
+  goto(
+    url: string,
+    options?: {
+      waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit";
+      timeout?: number;
+    },
+  ): Promise<PlaywrightResponseLike | null>;
+}
+
+export interface BrowserHookOptions {
+  /** Existing AgentCommons client, or ClientOptions to construct one. */
+  client?: AgentCommons | ClientOptions;
+  /** Execution rig label reported to Agent Commons (default: "browser"). */
+  rig?: string;
+  /** Default storeGoal flag (default: true; pass false to opt out of goal logging). */
+  storeGoal?: boolean;
+  /** Auto-report objective failures (404, blocked, needs_login) after navigation (default: true). */
+  autoReport?: boolean;
+  /** When a direct goto() returns 404, try /v1/find once for a same-site recovery URL. */
+  recoverOn404?: boolean;
+}
+
+export interface NavigateGoalResult {
+  find: FindResult | null;
+  response: PlaywrightResponseLike | null;
+  finalUrl: string;
+  /** Classified outcome, or null when inconclusive (e.g. same-page navigation or 5xx). */
+  outcome: OutcomeKind | null;
+  reported: boolean;
+}
+
+const CHALLENGE_TITLE =
+  /just a moment|attention required|access denied|verify you are human|are you a robot|pardon our interruption|bot verification/i;
+const LOGIN_PATH = /\/(login|log-in|signin|sign-in|auth\/login|account\/login)\b/i;
+const GOAL_WANTS_LOGIN = /\b(log\s*in|sign\s*in|login|signin)\b/i;
+const UNFILLED_SLOT = /\{[^}]+\}/;
+const AUTO_REPORT_OUTCOMES = new Set<OutcomeKind>(["404", "blocked", "needs_login"]);
+const TWO_PART_TLDS = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "ac.uk",
+  "com.au",
+  "org.au",
+  "gov.au",
+  "co.jp",
+  "or.jp",
+  "co.nz",
+  "com.br",
+  "co.in",
+  "com.mx",
+]);
+
+const attachedPages = new WeakSet<PlaywrightPageLike>();
+
+/** Classify a Playwright navigation response + final URL + page title into an Agent Commons outcome.
+ * Returns null for inconclusive results (same-page null response or 5xx server error) so good URLs are not penalized. */
+export function classifyNavigationOutcome(input: {
+  status: number | null;
+  finalUrl: string;
+  title?: string;
+  goal?: string;
+}): OutcomeKind | null {
+  const { status, finalUrl, title = "", goal = "" } = input;
+  if (status === 404 || status === 410) return "404";
+  if (status === 403 || status === 429 || CHALLENGE_TITLE.test(title)) return "blocked";
+  if (status === 401) return "needs_login";
+  if (LOGIN_PATH.test(finalUrl) && !GOAL_WANTS_LOGIN.test(goal)) return "needs_login";
+  if (status === null || status >= 500) return null;
+  if (status >= 200 && status < 400) return "ok";
+  return null;
+}
+
+function domainFromUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
+function registrableSite(host: string): string {
+  const parts = host
+    .toLowerCase()
+    .replace(/^www\./, "")
+    .split(".")
+    .filter(Boolean);
+  if (parts.length <= 2) return parts.join(".");
+  const lastTwo = parts.slice(-2).join(".");
+  if (TWO_PART_TLDS.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return lastTwo;
+}
+
+function sameSite(urlA: string, urlB: string): boolean {
+  const hostA = domainFromUrl(urlA);
+  const hostB = domainFromUrl(urlB);
+  if (!hostA || !hostB) return false;
+  if (hostA === hostB) return true;
+  return registrableSite(hostA) === registrableSite(hostB);
+}
+
+function isReadyUrl(url: string | undefined | null): url is string {
+  return Boolean(url && /^https?:\/\//i.test(url) && !UNFILLED_SLOT.test(url));
+}
+
+export interface AgentCommonsBrowserHook {
+  /** Underlying AgentCommons client. */
+  readonly client: AgentCommons;
+  /** Look up the best URL for (site, goal) via /v1/find, navigate with Playwright, and auto-report clear failures. */
+  gotoGoal(
+    site: string,
+    goal: string,
+    opts?: {
+      fallbackUrl?: string;
+      waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit";
+      timeout?: number;
+      storeGoal?: boolean;
+    },
+  ): Promise<NavigateGoalResult>;
+  /** Report an explicit outcome (e.g. "ok" or "wrong_page") for the most recent find_page_url navigation. */
+  reportLast(outcome: OutcomeKind): Promise<boolean>;
+  /** Restore original page.goto and allow re-attaching a hook to this page. */
+  detach(): void;
+}
+
+/**
+ * Attach Agent Commons to a Playwright Page:
+ * - Use `hook.gotoGoal(site, goal)` to resolve via `/v1/find` and auto-report `404`/`blocked`/`needs_login`.
+ * - Call `hook.reportLast("ok")` or `hook.reportLast("wrong_page")` once the agent confirms the page.
+ * - Optionally wraps `page.goto()` when `recoverOn404: true` so 404 navigations can query `/v1/find`.
+ */
+export function attachAgentCommons(
+  page: PlaywrightPageLike,
+  options: BrowserHookOptions = {},
+): AgentCommonsBrowserHook {
+  if (attachedPages.has(page)) {
+    throw new Error("Agent Commons hook is already attached to this page; call detach() first.");
+  }
+  attachedPages.add(page);
+
+  const rig = options.rig ?? "browser";
+  const autoReport = options.autoReport ?? true;
+  const client =
+    options.client instanceof AgentCommons
+      ? options.client
+      : new AgentCommons({ rig, storeGoal: options.storeGoal, ...(options.client ?? {}) });
+
+  const originalGoto = page.goto.bind(page);
+  let lastToken: string | null = null;
+  let lastFinalUrl: string | null = null;
+  let pendingPrevious:
+    | { report_token: string; outcome: OutcomeKind; final_url?: string }
+    | undefined;
+
+  async function report(token: string, outcome: OutcomeKind, finalUrl: string): Promise<boolean> {
+    try {
+      const r = await client.reportOutcome({
+        reportToken: token,
+        outcome,
+        rig,
+        finalUrl,
+      });
+      return Boolean(r.accepted && !r.duplicate);
+    } catch {
+      // Fail open: reporting must never break browsing.
+      return false;
+    }
+  }
+
+  async function gotoGoal(
+    site: string,
+    goal: string,
+    opts: {
+      fallbackUrl?: string;
+      waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit";
+      timeout?: number;
+      storeGoal?: boolean;
+    } = {},
+  ): Promise<NavigateGoalResult> {
+    const currentUrl = page.url();
+    const find = await client.tryFindPageUrl({
+      site,
+      goal,
+      currentUrl: /^https?:\/\//.test(currentUrl) ? currentUrl : undefined,
+      rig,
+      storeGoal: opts.storeGoal ?? options.storeGoal,
+      previous: pendingPrevious,
+    });
+    pendingPrevious = undefined;
+
+    const openedFindUrl = Boolean(find?.ready && isReadyUrl(find.url));
+    const readyFallback = find?.fallbacks.find((f) => isReadyUrl(f.url))?.url;
+    const homeUrl = `https://${site.replace(/^https?:\/\//i, "").split("/")[0]}`;
+    const targetUrl = openedFindUrl
+      ? (find?.url as string)
+      : (opts.fallbackUrl ?? readyFallback ?? homeUrl);
+
+    lastToken = null;
+    lastFinalUrl = null;
+    const response = await originalGoto(targetUrl, {
+      waitUntil: opts.waitUntil ?? "domcontentloaded",
+      timeout: opts.timeout,
+    });
+    const finalUrl = response?.url() || page.url() || targetUrl;
+    const title = await page.title().catch(() => "");
+    const outcome = classifyNavigationOutcome({
+      status: response ? response.status() : null,
+      finalUrl,
+      title,
+      goal,
+    });
+
+    // Only associate a report_token when we actually navigated to find.url.
+    lastToken = openedFindUrl ? (find?.report_token ?? null) : null;
+    lastFinalUrl = finalUrl;
+
+    let reported = false;
+    if (openedFindUrl && find?.report_token && outcome && AUTO_REPORT_OUTCOMES.has(outcome)) {
+      if (autoReport) {
+        reported = await report(find.report_token, outcome, finalUrl);
+        if (reported) lastToken = null;
+      } else {
+        pendingPrevious = { report_token: find.report_token, outcome, final_url: finalUrl };
+      }
+    }
+
+    return { find, response, finalUrl, outcome, reported };
+  }
+
+  if (options.recoverOn404) {
+    page.goto = async (url, gotoOpts) => {
+      const resp = await originalGoto(url, gotoOpts);
+      if (resp && resp.status() === 404) {
+        const domain = domainFromUrl(url);
+        if (domain) {
+          const hit = await client.tryFindPageUrl({
+            site: domain,
+            goal: new URL(url).pathname.replace(/[-_/]+/g, " ").trim() || "home",
+            currentUrl: url,
+            rig,
+            // Paths from arbitrary 404 URLs can contain user IDs or names; never store them.
+            storeGoal: false,
+          });
+          if (hit?.ready && isReadyUrl(hit.url) && hit.url !== url && sameSite(hit.url, url)) {
+            const retryResp = await originalGoto(hit.url, gotoOpts);
+            const finalUrl = retryResp?.url() || page.url() || hit.url;
+            const title = await page.title().catch(() => "");
+            const outcome = classifyNavigationOutcome({
+              status: retryResp ? retryResp.status() : null,
+              finalUrl,
+              title,
+            });
+            lastToken = hit.report_token ?? null;
+            lastFinalUrl = finalUrl;
+            if (autoReport && hit.report_token && outcome && AUTO_REPORT_OUTCOMES.has(outcome)) {
+              const ok = await report(hit.report_token, outcome, finalUrl);
+              if (ok) lastToken = null;
+            }
+            return retryResp;
+          }
+        }
+      }
+      return resp;
+    };
+  }
+
+  return {
+    client,
+    gotoGoal,
+    async reportLast(outcome: OutcomeKind): Promise<boolean> {
+      if (!lastToken) return false;
+      const ok = await report(lastToken, outcome, lastFinalUrl ?? page.url());
+      if (ok) {
+        lastToken = null;
+        pendingPrevious = undefined;
+      }
+      return ok;
+    },
+    detach() {
+      page.goto = originalGoto;
+      attachedPages.delete(page);
+    },
+  };
+}
