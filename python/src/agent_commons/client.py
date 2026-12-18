@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
@@ -33,6 +33,15 @@ def _as_int(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _as_float(value: Any) -> float:
+    if value is None or isinstance(value, bool):
+        return 0.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def sanitize_current_url(raw: Optional[str]) -> Optional[str]:
@@ -118,10 +127,164 @@ class ReportResult:
 
 
 @dataclass(frozen=True)
+class DataEndpoint:
+    url: str
+    kind: str = "json"
+    description: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "DataEndpoint":
+        return cls(
+            url=_as_str(data.get("url")),
+            kind=_as_str(data.get("kind")) or "json",
+            description=_as_str(data.get("description")),
+        )
+
+
+@dataclass(frozen=True)
+class DiscoverMatch:
+    site: str
+    url: str
+    title: str
+    way_in: str
+    data_endpoints: List[DataEndpoint] = field(default_factory=list)
+    score: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "DiscoverMatch":
+        raw_eps = data.get("data_endpoints")
+        endpoints = [
+            DataEndpoint.from_dict(item)
+            for item in (raw_eps if isinstance(raw_eps, list) else [])
+            if isinstance(item, dict) and item.get("url")
+        ]
+        return cls(
+            site=_as_str(data.get("site")),
+            url=_as_str(data.get("url")),
+            title=_as_str(data.get("title")),
+            way_in=_as_str(data.get("way_in")),
+            data_endpoints=endpoints,
+            score=_as_float(data.get("score")),
+        )
+
+
+@dataclass(frozen=True)
+class DiscoverResult:
+    goal: str
+    matches: List[DiscoverMatch] = field(default_factory=list)
+    took_ms: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "DiscoverResult":
+        raw_matches = data.get("matches")
+        matches = [
+            DiscoverMatch.from_dict(item)
+            for item in (raw_matches if isinstance(raw_matches, list) else [])
+            if isinstance(item, dict) and item.get("site")
+        ]
+        return cls(
+            goal=_as_str(data.get("goal")),
+            matches=matches,
+            took_ms=_as_int(data.get("took_ms")),
+        )
+
+
+@dataclass(frozen=True)
+class SitePreflight:
+    site: str
+    mapped: bool
+    opted_out: bool
+    way_in: str
+    access_lanes: Dict[str, Any] = field(default_factory=dict)
+    llms_txt: bool = False
+    mcp_url: Optional[str] = None
+    openapi_url: Optional[str] = None
+    data_endpoints: List[DataEndpoint] = field(default_factory=list)
+    card_count: int = 0
+    top_pages: List[FallbackPage] = field(default_factory=list)
+    summary_md_url: Optional[str] = None
+    took_ms: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "SitePreflight":
+        af = data.get("agent_files") if isinstance(data.get("agent_files"), dict) else {}
+        raw_eps = af.get("data_endpoints")
+        endpoints = [
+            DataEndpoint.from_dict(item)
+            for item in (raw_eps if isinstance(raw_eps, list) else [])
+            if isinstance(item, dict) and item.get("url")
+        ]
+        raw_pages = data.get("top_pages")
+        pages = [
+            FallbackPage(url=_as_str(item.get("url")), title=_as_str(item.get("title")))
+            for item in (raw_pages if isinstance(raw_pages, list) else [])
+            if isinstance(item, dict) and item.get("url")
+        ]
+        mcp_raw = af.get("mcp_url")
+        openapi_raw = af.get("openapi_url")
+        md_raw = data.get("summary_md_url")
+        return cls(
+            site=_as_str(data.get("site")),
+            mapped=bool(data.get("mapped", False)),
+            opted_out=bool(data.get("opted_out", False)),
+            way_in=_as_str(data.get("way_in")),
+            access_lanes=data.get("access_lanes") if isinstance(data.get("access_lanes"), dict) else {},
+            llms_txt=bool(af.get("llms_txt", False)),
+            mcp_url=str(mcp_raw) if isinstance(mcp_raw, str) and mcp_raw else None,
+            openapi_url=str(openapi_raw) if isinstance(openapi_raw, str) and openapi_raw else None,
+            data_endpoints=endpoints,
+            card_count=_as_int(data.get("card_count")),
+            top_pages=pages,
+            summary_md_url=str(md_raw) if isinstance(md_raw, str) and md_raw else None,
+            took_ms=_as_int(data.get("took_ms")),
+        )
+
+
+@dataclass(frozen=True)
+class BatchFindItem:
+    ok: bool
+    result: Optional[FindResult] = None
+    status: Optional[int] = None
+    error: Optional[str] = None
+    retry_after_s: Optional[int] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "BatchFindItem":
+        raw_res = data.get("result")
+        raw_err = data.get("error")
+        return cls(
+            ok=bool(data.get("ok", False)),
+            result=FindResult.from_dict(raw_res) if isinstance(raw_res, dict) else None,
+            status=_as_int(data.get("status")) if data.get("status") is not None else None,
+            error=str(raw_err) if raw_err is not None else None,
+            retry_after_s=(
+                _as_int(data.get("retry_after_s")) if data.get("retry_after_s") is not None else None
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class BatchFindResult:
+    results: List[BatchFindItem] = field(default_factory=list)
+    took_ms: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "BatchFindResult":
+        raw_items = data.get("results")
+        items = [
+            BatchFindItem.from_dict(item)
+            for item in (raw_items if isinstance(raw_items, list) else [])
+            if isinstance(item, dict)
+        ]
+        return cls(results=items, took_ms=_as_int(data.get("took_ms")))
+
+
+@dataclass(frozen=True)
 class PreviousOutcome:
     report_token: str
     outcome: OutcomeKind
     final_url: Optional[str] = None
+    note: Optional[str] = None
 
     def to_payload(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -131,6 +294,8 @@ class PreviousOutcome:
         clean_url = sanitize_current_url(self.final_url)
         if clean_url:
             payload["final_url"] = clean_url
+        if self.note and self.note.strip():
+            payload["note"] = self.note.strip()[:160]
         return payload
 
 
@@ -206,9 +371,9 @@ class AgentCommons:
             headers["authorization"] = f"Bearer {self.api_key}"
         return headers
 
-    def find_page_url(
+    def _build_find_payload(
         self,
-        site: str,
+        site: Optional[str],
         goal: str,
         *,
         current_url: Optional[str] = None,
@@ -216,13 +381,13 @@ class AgentCommons:
         rig: Optional[str] = None,
         store_goal: Optional[bool] = None,
         previous: Optional[PreviousOutcome] = None,
-    ) -> FindResult:
-        """Resolve the best direct URL and access lane ('way_in') for (site, goal)."""
+    ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
-            "site": site,
             "goal": goal,
             "store_goal": self.default_store_goal if store_goal is None else store_goal,
         }
+        if site is not None and site.strip():
+            payload["site"] = site.strip()
         clean_current = sanitize_current_url(current_url)
         if clean_current:
             payload["current_url"] = clean_current
@@ -234,7 +399,32 @@ class AgentCommons:
             payload["rig"] = resolved_rig
         if previous is not None:
             payload["previous"] = previous.to_payload()
+        return payload
 
+    def find_page_url(
+        self,
+        site: Optional[str],
+        goal: str,
+        *,
+        current_url: Optional[str] = None,
+        agent: Optional[str] = None,
+        rig: Optional[str] = None,
+        store_goal: Optional[bool] = None,
+        previous: Optional[PreviousOutcome] = None,
+    ) -> FindResult:
+        """Resolve the best direct URL and access lane ('way_in') for (site, goal).
+
+        Pass ``site=None`` or ``site="auto"`` to auto-discover the best official destination site.
+        """
+        payload = self._build_find_payload(
+            site,
+            goal,
+            current_url=current_url,
+            agent=agent,
+            rig=rig,
+            store_goal=store_goal,
+            previous=previous,
+        )
         body = json.dumps(payload).encode("utf-8")
         status, raw = self._transport(
             "POST",
@@ -254,9 +444,75 @@ class AgentCommons:
             raise RuntimeError("Agent Commons /v1/find returned unexpected JSON payload")
         return FindResult.from_dict(parsed)
 
+    def find_batch(self, queries: List[Dict[str, Any]]) -> BatchFindResult:
+        """Resolve up to 10 queries in a single HTTP round-trip (POST /v1/find/batch)."""
+        built: List[Dict[str, Any]] = []
+        for q in queries:
+            prev_raw = q.get("previous")
+            prev = prev_raw if isinstance(prev_raw, PreviousOutcome) else None
+            item = self._build_find_payload(
+                q.get("site"),
+                _as_str(q.get("goal")),
+                current_url=q.get("current_url"),
+                agent=q.get("agent"),
+                rig=q.get("rig"),
+                store_goal=q.get("store_goal"),
+                previous=prev,
+            )
+            if prev is None and isinstance(prev_raw, dict):
+                item["previous"] = prev_raw
+            built.append(item)
+        status, raw = self._transport(
+            "POST",
+            f"{self.base_url}/v1/find/batch",
+            self._headers(),
+            json.dumps({"queries": built}).encode("utf-8"),
+            self.timeout_s,
+        )
+        if status < 200 or status >= 300:
+            detail = raw.decode("utf-8", errors="replace").strip()[:500]
+            raise RuntimeError(f"Agent Commons /v1/find/batch failed ({status}): {detail}")
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception as err:
+            raise RuntimeError("Agent Commons /v1/find/batch returned invalid JSON") from err
+        if not isinstance(parsed, dict):
+            raise RuntimeError("Agent Commons /v1/find/batch returned unexpected JSON payload")
+        return BatchFindResult.from_dict(parsed)
+
+    def discover(
+        self,
+        goal: str,
+        *,
+        limit: int = 3,
+        agent: Optional[str] = None,
+    ) -> DiscoverResult:
+        """Discover the best official destination site(s) for a goal (POST /v1/discover)."""
+        payload: Dict[str, Any] = {"goal": goal, "limit": max(1, min(5, int(limit)))}
+        resolved_agent = agent if agent is not None else self.default_agent
+        if resolved_agent:
+            payload["agent"] = resolved_agent
+        status, raw = self._transport(
+            "POST",
+            f"{self.base_url}/v1/discover",
+            self._headers(),
+            json.dumps(payload).encode("utf-8"),
+            self.timeout_s,
+        )
+        if status < 200 or status >= 300:
+            detail = raw.decode("utf-8", errors="replace").strip()[:500]
+            raise RuntimeError(f"Agent Commons /v1/discover failed ({status}): {detail}")
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception as err:
+            raise RuntimeError("Agent Commons /v1/discover returned invalid JSON") from err
+        if not isinstance(parsed, dict):
+            raise RuntimeError("Agent Commons /v1/discover returned unexpected JSON payload")
+        return DiscoverResult.from_dict(parsed)
+
     def try_find_page_url(
         self,
-        site: str,
+        site: Optional[str],
         goal: str,
         *,
         current_url: Optional[str] = None,
@@ -286,6 +542,7 @@ class AgentCommons:
         *,
         rig: Optional[str] = None,
         final_url: Optional[str] = None,
+        note: Optional[str] = None,
     ) -> ReportResult:
         """Report whether a suggested URL worked. Always fail-safe; never raises."""
         payload: Dict[str, Any] = {
@@ -298,6 +555,8 @@ class AgentCommons:
         clean_final = sanitize_current_url(final_url)
         if clean_final:
             payload["final_url"] = clean_final
+        if note and note.strip():
+            payload["note"] = note.strip()[:160]
 
         try:
             status, raw = self._transport(
@@ -320,6 +579,37 @@ class AgentCommons:
             return ReportResult(accepted=False, reason=f"HTTP {status}")
         except Exception as err:
             return ReportResult(accepted=False, reason=str(err) or "network error")
+
+    def get_site(self, site: str) -> Optional[SitePreflight]:
+        """Fetch fast JSON preflight metadata (GET /v1/site/<domain>); fails open to None."""
+        raw_site = site.strip()
+        if not raw_site:
+            return None
+        candidate = raw_site if "://" in raw_site else f"https://{raw_site}"
+        try:
+            host = urllib.parse.urlsplit(candidate).hostname or ""
+        except Exception:
+            return None
+        clean = host.lower().strip(".")
+        if clean.startswith("www."):
+            clean = clean[4:]
+        if not clean:
+            return None
+        try:
+            encoded = urllib.parse.quote(clean, safe="")
+            status, raw = self._transport(
+                "GET",
+                f"{self.base_url}/v1/site/{encoded}",
+                self._headers(include_content_type=False),
+                None,
+                self.timeout_s,
+            )
+            if status < 200 or status >= 300:
+                return None
+            parsed = json.loads(raw.decode("utf-8"))
+            return SitePreflight.from_dict(parsed) if isinstance(parsed, dict) else None
+        except Exception:
+            return None
 
     def get_site_summary(self, site: str) -> Optional[str]:
         """Fetch the public markdown summary page (/p/<domain>.md); fails open to None."""
@@ -357,7 +647,7 @@ class AgentCommons:
 
     async def afind_page_url(
         self,
-        site: str,
+        site: Optional[str],
         goal: str,
         *,
         current_url: Optional[str] = None,
@@ -379,7 +669,7 @@ class AgentCommons:
 
     async def atry_find_page_url(
         self,
-        site: str,
+        site: Optional[str],
         goal: str,
         *,
         current_url: Optional[str] = None,
@@ -399,6 +689,18 @@ class AgentCommons:
             previous=previous,
         )
 
+    async def afind_batch(self, queries: List[Dict[str, Any]]) -> BatchFindResult:
+        return await asyncio.to_thread(self.find_batch, queries)
+
+    async def adiscover(
+        self,
+        goal: str,
+        *,
+        limit: int = 3,
+        agent: Optional[str] = None,
+    ) -> DiscoverResult:
+        return await asyncio.to_thread(self.discover, goal, limit=limit, agent=agent)
+
     async def areport_outcome(
         self,
         report_token: str,
@@ -406,6 +708,7 @@ class AgentCommons:
         *,
         rig: Optional[str] = None,
         final_url: Optional[str] = None,
+        note: Optional[str] = None,
     ) -> ReportResult:
         return await asyncio.to_thread(
             self.report_outcome,
@@ -413,7 +716,11 @@ class AgentCommons:
             outcome,
             rig=rig,
             final_url=final_url,
+            note=note,
         )
+
+    async def aget_site(self, site: str) -> Optional[SitePreflight]:
+        return await asyncio.to_thread(self.get_site, site)
 
     async def aget_site_summary(self, site: str) -> Optional[str]:
         return await asyncio.to_thread(self.get_site_summary, site)

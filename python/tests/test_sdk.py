@@ -604,6 +604,89 @@ class TestIntegrations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://amtrak.com", find_down("https://amtrak.com", "routes"))
         self.assertNotIn("https://https://", find_down("https://amtrak.com", "routes"))
 
+    def test_v03_discover_batch_site_preflight_optional_site_and_note(self) -> None:
+        seen: List[Tuple[str, Optional[Dict[str, Any]]]] = []
+
+        def transport(
+            _m: str, url: str, _h: Dict[str, str], body: Optional[bytes], _t: float
+        ) -> Tuple[int, bytes]:
+            payload = json.loads(body.decode("utf-8")) if body else None
+            seen.append((url, payload))
+            if url.endswith("/v1/discover"):
+                return 200, _json_bytes(
+                    {
+                        "goal": "apply for Global Entry",
+                        "matches": [
+                            {
+                                "site": "cbp.gov",
+                                "url": "https://www.cbp.gov/travel/trusted-traveler-programs/global-entry",
+                                "title": "Global Entry",
+                                "way_in": "plain HTTP request works",
+                                "data_endpoints": [
+                                    {
+                                        "url": "https://www.cbp.gov/feed.json",
+                                        "kind": "json",
+                                        "description": "JSON feed",
+                                    }
+                                ],
+                                "score": 1.0,
+                            }
+                        ],
+                        "took_ms": 480,
+                    }
+                )
+            if url.endswith("/v1/find/batch"):
+                return 200, _json_bytes(
+                    {"results": [{"ok": True, "result": _sample_find()}], "took_ms": 22}
+                )
+            if url.endswith("/v1/site/amtrak.com"):
+                return 200, _json_bytes(
+                    {
+                        "site": "amtrak.com",
+                        "mapped": True,
+                        "opted_out": False,
+                        "way_in": "plain HTTP request works",
+                        "access_lanes": {"default_lane": "plain_request"},
+                        "agent_files": {
+                            "llms_txt": False,
+                            "mcp_url": None,
+                            "openapi_url": None,
+                            "data_endpoints": [],
+                        },
+                        "card_count": 100,
+                        "top_pages": [{"url": "https://amtrak.com/", "title": "Amtrak"}],
+                        "summary_md_url": "https://agent-commons.org/p/amtrak.com.md",
+                        "took_ms": 9,
+                    }
+                )
+            if url.endswith("/v1/report"):
+                return 200, _json_bytes({"accepted": True})
+            return 200, _json_bytes(_sample_find())
+
+        ac = AgentCommons(transport=transport)
+        disc = ac.discover("apply for Global Entry", limit=3)
+        self.assertEqual(disc.matches[0].site, "cbp.gov")
+        self.assertEqual(disc.matches[0].data_endpoints[0].kind, "json")
+
+        hit = ac.find_page_url(None, "check Amtrak train status")
+        self.assertEqual(hit.site, "amtrak.com")
+        find_payload = [p for u, p in seen if u.endswith("/v1/find")][0]
+        self.assertIsNotNone(find_payload)
+        self.assertNotIn("site", find_payload or {})
+
+        batch = ac.find_batch([{"site": "amtrak.com", "goal": "train status"}])
+        self.assertTrue(batch.results[0].ok)
+        self.assertEqual(batch.results[0].result.site if batch.results[0].result else None, "amtrak.com")
+
+        preflight = ac.get_site("https://www.amtrak.com/stations")
+        self.assertIsNotNone(preflight)
+        self.assertTrue(preflight.mapped if preflight else False)
+
+        rep = ac.report_outcome("rt2.x", "ok", note="Dismiss cookie modal first")
+        self.assertTrue(rep.accepted)
+        rep_payload = [p for u, p in seen if u.endswith("/v1/report")][0]
+        self.assertEqual((rep_payload or {}).get("note"), "Dismiss cookie modal first")
+
 
 if __name__ == "__main__":
     unittest.main()

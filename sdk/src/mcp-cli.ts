@@ -28,7 +28,12 @@ server.registerTool(
     description:
       "Find the best direct URL and access lane ('Way in:') on a site before browsing. Goals are stored redacted by default; pass store_goal: false to opt out.",
     inputSchema: {
-      site: z.string().describe("Website domain or URL, e.g. amtrak.com"),
+      site: z
+        .string()
+        .optional()
+        .describe(
+          "Website domain or URL, e.g. amtrak.com (omit or pass 'auto' to discover the official site)",
+        ),
       goal: z.string().describe("What you want to do or find on the site"),
       current_url: z.string().optional().describe("URL you are currently on or about to open"),
       agent: z.string().optional().describe("Your robots.txt product token, e.g. claude-user"),
@@ -45,6 +50,7 @@ server.registerTool(
           report_token: z.string(),
           outcome: z.enum(["ok", "404", "blocked", "wrong_page", "needs_login"]),
           final_url: z.string().optional(),
+          note: z.string().max(160).optional(),
         })
         .optional()
         .describe("Optional piggyback outcome report for a previous find_page_url call"),
@@ -91,6 +97,11 @@ server.registerTool(
       outcome: z.enum(["ok", "404", "blocked", "wrong_page", "needs_login"]),
       rig: z.string().optional(),
       final_url: z.string().optional(),
+      note: z
+        .string()
+        .max(160)
+        .optional()
+        .describe("Optional short semantic gotcha (8-160 chars, no URLs/selectors/PII)"),
     },
   },
   async (args) => {
@@ -99,6 +110,7 @@ server.registerTool(
       outcome: args.outcome,
       rig: args.rig,
       finalUrl: args.final_url,
+      note: args.note,
     });
     return {
       content: [{ type: "text", text: JSON.stringify(res) }],

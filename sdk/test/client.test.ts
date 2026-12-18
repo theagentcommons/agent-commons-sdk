@@ -90,4 +90,117 @@ describe("@theagentcommons/sdk", () => {
     expect(md).toContain("# amtrak.com");
     expect(await client.getSiteSummary("missing.example")).toBeNull();
   });
+
+  it("supports optional site, discover(), findBatch(), getSite(), and note on reportOutcome", async () => {
+    const seen: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    const client = new AgentCommons({
+      fetch: async (url, init) => {
+        const u = String(url);
+        const body = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : undefined;
+        seen.push({ url: u, body });
+        if (u.endsWith("/v1/discover")) {
+          return new Response(
+            JSON.stringify({
+              goal: "apply for Global Entry",
+              matches: [
+                {
+                  site: "cbp.gov",
+                  url: "https://www.cbp.gov/travel/trusted-traveler-programs/global-entry",
+                  title: "Global Entry",
+                  way_in: "plain HTTP request works",
+                  data_endpoints: [],
+                  score: 1,
+                },
+              ],
+              took_ms: 420,
+            }),
+            { status: 200 },
+          );
+        }
+        if (u.endsWith("/v1/find/batch")) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  ok: true,
+                  result: {
+                    site: "amtrak.com",
+                    url: "https://www.amtrak.com/track-your-train.html",
+                  },
+                },
+              ],
+              took_ms: 25,
+            }),
+            { status: 200 },
+          );
+        }
+        if (u.endsWith("/v1/site/amtrak.com")) {
+          return new Response(
+            JSON.stringify({
+              site: "amtrak.com",
+              mapped: true,
+              opted_out: false,
+              way_in: "plain HTTP request works",
+              access_lanes: { default_lane: "plain_request" },
+              agent_files: {
+                llms_txt: false,
+                mcp_url: null,
+                openapi_url: null,
+                data_endpoints: [],
+              },
+              card_count: 100,
+              top_pages: [],
+              summary_md_url: "https://agent-commons.org/p/amtrak.com.md",
+              took_ms: 10,
+            }),
+            { status: 200 },
+          );
+        }
+        if (u.endsWith("/v1/report")) {
+          return new Response(JSON.stringify({ accepted: true }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            site: "cbp.gov",
+            mapped: true,
+            way_in: "plain HTTP request works",
+            url: "https://www.cbp.gov/travel/trusted-traveler-programs/global-entry",
+            ready: true,
+            notes: "",
+            fallbacks: [],
+            report_token: "rt2.x",
+            report_url: "https://agent-commons.org/r/rt2.x/ok",
+            cached: false,
+            took_ms: 500,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const disc = await client.discover({ goal: "apply for Global Entry", limit: 3 });
+    expect(disc.matches[0]?.site).toBe("cbp.gov");
+
+    const autoHit = await client.findPageUrl({ goal: "apply for Global Entry" });
+    expect(autoHit.site).toBe("cbp.gov");
+    expect(seen.find((s) => s.url.endsWith("/v1/find"))?.body?.site).toBeUndefined();
+
+    const batch = await client.findBatch([{ site: "amtrak.com", goal: "train status" }]);
+    expect(batch.results[0]?.ok).toBe(true);
+
+    const pre = await client.getSite("https://www.amtrak.com/home");
+    expect(pre?.mapped).toBe(true);
+
+    const rep = await client.reportOutcome({
+      reportToken: "rt2.x",
+      outcome: "ok",
+      note: "Dismiss cookie banner first",
+    });
+    expect(rep.accepted).toBe(true);
+    expect(seen.find((s) => s.url.endsWith("/v1/report"))?.body?.note).toBe(
+      "Dismiss cookie banner first",
+    );
+  });
 });

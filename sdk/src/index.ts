@@ -17,7 +17,8 @@ export function sanitizeCurrentUrl(raw: string | undefined): string | undefined 
 }
 
 export interface FindOptions {
-  site: string;
+  /** Target website domain or URL (e.g. "amtrak.com"). Omit or pass "auto" to auto-discover the official site. */
+  site?: string;
   goal: string;
   currentUrl?: string;
   agent?: string;
@@ -27,7 +28,66 @@ export interface FindOptions {
     report_token: string;
     outcome: OutcomeKind;
     final_url?: string;
+    note?: string;
   };
+}
+
+export interface DataEndpoint {
+  url: string;
+  kind: "json" | "feed" | "openapi";
+  description: string;
+}
+
+export interface DiscoverOptions {
+  goal: string;
+  limit?: number;
+  agent?: string;
+}
+
+export interface DiscoverMatch {
+  site: string;
+  url: string;
+  title: string;
+  way_in: string;
+  data_endpoints: DataEndpoint[];
+  score: number;
+}
+
+export interface DiscoverResult {
+  goal: string;
+  matches: DiscoverMatch[];
+  took_ms: number;
+}
+
+export interface SitePreflight {
+  site: string;
+  mapped: boolean;
+  opted_out: boolean;
+  way_in: string;
+  access_lanes: Record<string, unknown>;
+  agent_files: {
+    llms_txt: boolean;
+    mcp_url: string | null;
+    openapi_url: string | null;
+    data_endpoints: DataEndpoint[];
+  };
+  card_count: number;
+  top_pages: Array<{ url: string; title: string }>;
+  summary_md_url: string | null;
+  took_ms: number;
+}
+
+export interface BatchFindItemResult {
+  ok: boolean;
+  result?: FindResult;
+  status?: number;
+  error?: string;
+  retry_after_s?: number;
+}
+
+export interface BatchFindResult {
+  results: BatchFindItemResult[];
+  took_ms: number;
 }
 
 export interface FindResult {
@@ -86,24 +146,30 @@ export class AgentCommons {
     return h;
   }
 
+  private buildFindPayload(opts: FindOptions): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+      goal: opts.goal,
+      current_url: sanitizeCurrentUrl(opts.currentUrl),
+      agent: opts.agent ?? this.defaultAgent,
+      rig: opts.rig ?? this.defaultRig,
+      store_goal: opts.storeGoal ?? this.defaultStoreGoal,
+      previous: opts.previous
+        ? {
+            ...opts.previous,
+            final_url: sanitizeCurrentUrl(opts.previous.final_url),
+          }
+        : undefined,
+    };
+    const trimmedSite = opts.site?.trim();
+    if (trimmedSite) payload.site = trimmedSite;
+    return payload;
+  }
+
   async findPageUrl(opts: FindOptions): Promise<FindResult> {
     const res = await this.fetchImpl(`${this.baseUrl}/v1/find`, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify({
-        site: opts.site,
-        goal: opts.goal,
-        current_url: sanitizeCurrentUrl(opts.currentUrl),
-        agent: opts.agent ?? this.defaultAgent,
-        rig: opts.rig ?? this.defaultRig,
-        store_goal: opts.storeGoal ?? this.defaultStoreGoal,
-        previous: opts.previous
-          ? {
-              ...opts.previous,
-              final_url: sanitizeCurrentUrl(opts.previous.final_url),
-            }
-          : undefined,
-      }),
+      body: JSON.stringify(this.buildFindPayload(opts)),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!res.ok) {
@@ -111,6 +177,40 @@ export class AgentCommons {
       throw new Error(`Agent Commons /v1/find failed (${res.status}): ${text}`);
     }
     return (await res.json()) as FindResult;
+  }
+
+  /** Run up to 10 route lookups in a single HTTP round-trip (`POST /v1/find/batch`). */
+  async findBatch(queries: FindOptions[]): Promise<BatchFindResult> {
+    const res = await this.fetchImpl(`${this.baseUrl}/v1/find/batch`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ queries: queries.map((q) => this.buildFindPayload(q)) }),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Agent Commons /v1/find/batch failed (${res.status}): ${text}`);
+    }
+    return (await res.json()) as BatchFindResult;
+  }
+
+  /** Discover the best official destination site(s) for a goal across indexed domains (`POST /v1/discover`). */
+  async discover(opts: DiscoverOptions): Promise<DiscoverResult> {
+    const res = await this.fetchImpl(`${this.baseUrl}/v1/discover`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({
+        goal: opts.goal,
+        limit: opts.limit,
+        agent: opts.agent ?? this.defaultAgent,
+      }),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Agent Commons /v1/discover failed (${res.status}): ${text}`);
+    }
+    return (await res.json()) as DiscoverResult;
   }
 
   /** Fail-open variant: returns null on network error/timeout so browsing never crashes. */
@@ -127,6 +227,7 @@ export class AgentCommons {
     outcome: OutcomeKind;
     rig?: string;
     finalUrl?: string;
+    note?: string;
   }): Promise<ReportResult> {
     try {
       const res = await this.fetchImpl(`${this.baseUrl}/v1/report`, {
@@ -137,6 +238,7 @@ export class AgentCommons {
           outcome: input.outcome,
           rig: input.rig ?? this.defaultRig,
           final_url: sanitizeCurrentUrl(input.finalUrl),
+          note: input.note?.trim() || undefined,
         }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
@@ -148,6 +250,26 @@ export class AgentCommons {
         accepted: false,
         reason: err instanceof Error ? err.message : "network error",
       };
+    }
+  }
+
+  /** Fetch fast JSON preflight metadata (`GET /v1/site/<domain>`) for a site; fails open to null. */
+  async getSite(site: string): Promise<SitePreflight | null> {
+    const clean = site
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .split("/")[0]
+      ?.replace(/^www\./, "");
+    if (!clean) return null;
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/v1/site/${encodeURIComponent(clean)}`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      return res.ok ? ((await res.json()) as SitePreflight) : null;
+    } catch {
+      return null;
     }
   }
 

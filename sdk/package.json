@@ -1,18 +1,10 @@
 {
   "name": "@theagentcommons/sdk",
   "mcpName": "org.agent-commons/agent-commons",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "TypeScript client, Playwright browser hook, and stdio MCP CLI for Agent Commons",
   "license": "Apache-2.0",
   "homepage": "https://agent-commons.org",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/theagentcommons/agent-commons-sdk.git",
-    "directory": "sdk"
-  },
-  "bugs": {
-    "url": "https://github.com/theagentcommons/agent-commons-sdk/issues"
-  },
   "keywords": [
     "agent-commons",
     "ai-agents",
@@ -46,17 +38,14 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "prepack": "npm run build",
-    "test": "vitest run"
+    "build": "tsc -b",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "22.20.5",
-    "typescript": "6.0.3",
-    "vitest": "5.1.0"
+    "@types/node": "22.20.5"
   }
 }
