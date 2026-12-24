@@ -203,4 +203,94 @@ describe("@theagentcommons/sdk", () => {
       "Dismiss cookie banner first",
     );
   });
+
+  it("throws structured AgentCommonsError and returns structured isError results in stdio MCP bridge", async () => {
+    const { AgentCommonsError } = await import("../src/index.js");
+    const { createStdioMcpServer } = await import("../src/mcp-server.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+
+    let mode: "429" | "timeout" | "network" = "429";
+    const client = new AgentCommons({
+      fetch: async () => {
+        if (mode === "429") {
+          return new Response(JSON.stringify({ error: "cold lookup limit reached" }), {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "45" },
+          });
+        }
+        if (mode === "timeout") {
+          const e = new Error("The operation was aborted due to timeout");
+          e.name = "TimeoutError";
+          throw e;
+        }
+        throw new Error("socket hang up");
+      },
+    });
+
+    // Direct SDK call throws AgentCommonsError with status, code, reason, retryable, retryAfter
+    try {
+      await client.findPageUrl({ site: "chase.com", goal: "sign in" });
+      expect.unreachable("expected AgentCommonsError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgentCommonsError);
+      const acErr = err as InstanceType<typeof AgentCommonsError>;
+      expect(acErr.status).toBe(429);
+      expect(acErr.code).toBe("rate_limited");
+      expect(acErr.reason).toBe("cold lookup limit reached");
+      expect(acErr.retryable).toBe(true);
+      expect(acErr.retryAfter).toBe(45);
+    }
+
+    // Stdio MCP server returns structured isError responses instead of throwing opaque failures
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcpServer = createStdioMcpServer(client, "0.2.2");
+    const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
+    await mcpServer.connect(serverTransport);
+    await mcpClient.connect(clientTransport);
+
+    try {
+      const r429 = await mcpClient.callTool({
+        name: "find_page_url",
+        arguments: { site: "chase.com", goal: "sign in" },
+      });
+      expect(r429.isError).toBe(true);
+      expect((r429.structuredContent as { error?: Record<string, unknown> })?.error).toMatchObject({
+        http_status: 429,
+        code: "rate_limited",
+        reason: "cold lookup limit reached",
+        retryable: true,
+      });
+
+      mode = "timeout";
+      const rTimeout = await mcpClient.callTool({
+        name: "find_page_url",
+        arguments: { site: "chase.com", goal: "sign in" },
+      });
+      expect(rTimeout.isError).toBe(true);
+      expect(
+        (rTimeout.structuredContent as { error?: Record<string, unknown> })?.error,
+      ).toMatchObject({
+        http_status: 504,
+        code: "timeout",
+        retryable: true,
+      });
+
+      mode = "network";
+      const rNet = await mcpClient.callTool({
+        name: "find_page_url",
+        arguments: { site: "chase.com", goal: "sign in" },
+      });
+      expect(rNet.isError).toBe(true);
+      expect((rNet.structuredContent as { error?: Record<string, unknown> })?.error).toMatchObject({
+        http_status: null,
+        code: "network_error",
+        reason: "socket hang up",
+        retryable: true,
+      });
+    } finally {
+      await mcpClient.close();
+      await mcpServer.close();
+    }
+  });
 });

@@ -31,6 +31,8 @@ export interface BrowserHookOptions {
   storeGoal?: boolean;
   /** Auto-report objective failures (404, blocked, needs_login) after navigation (default: true). */
   autoReport?: boolean;
+  /** When gotoGoal hits 404/blocked/needs_login, automatically request Plan B via previous and open it once (default: false). */
+  retryOnFailure?: boolean;
   /** When a direct goto() returns 404, try /v1/find once for a same-site recovery URL. */
   recoverOn404?: boolean;
 }
@@ -136,8 +138,8 @@ export interface AgentCommonsBrowserHook {
       storeGoal?: boolean;
     },
   ): Promise<NavigateGoalResult>;
-  /** Report an explicit outcome (e.g. "ok" or "wrong_page") for the most recent find_page_url navigation. */
-  reportLast(outcome: OutcomeKind): Promise<boolean>;
+  /** Report an explicit outcome (e.g. "ok" or "wrong_page") and optional semantic gotcha for the most recent navigation. */
+  reportLast(outcome: OutcomeKind, note?: string): Promise<boolean>;
   /** Restore original page.goto and allow re-attaching a hook to this page. */
   detach(): void;
 }
@@ -159,6 +161,7 @@ export function attachAgentCommons(
 
   const rig = options.rig ?? "browser";
   const autoReport = options.autoReport ?? true;
+  const retryOnFailure = options.retryOnFailure ?? false;
   const client =
     options.client instanceof AgentCommons
       ? options.client
@@ -168,16 +171,22 @@ export function attachAgentCommons(
   let lastToken: string | null = null;
   let lastFinalUrl: string | null = null;
   let pendingPrevious:
-    | { report_token: string; outcome: OutcomeKind; final_url?: string }
+    | { report_token: string; outcome: OutcomeKind; final_url?: string; note?: string }
     | undefined;
 
-  async function report(token: string, outcome: OutcomeKind, finalUrl: string): Promise<boolean> {
+  async function report(
+    token: string,
+    outcome: OutcomeKind,
+    finalUrl: string,
+    note?: string,
+  ): Promise<boolean> {
     try {
       const r = await client.reportOutcome({
         reportToken: token,
         outcome,
         rig,
         finalUrl,
+        note,
       });
       return Boolean(r.accepted && !r.duplicate);
     } catch {
@@ -229,21 +238,85 @@ export function attachAgentCommons(
       goal,
     });
 
+    let activeFind = find;
+    let activeResponse = response;
+    let activeFinalUrl = finalUrl;
+    let activeOutcome = outcome;
+
     // Only associate a report_token when we actually navigated to find.url.
     lastToken = openedFindUrl ? (find?.report_token ?? null) : null;
     lastFinalUrl = finalUrl;
 
     let reported = false;
     if (openedFindUrl && find?.report_token && outcome && AUTO_REPORT_OUTCOMES.has(outcome)) {
-      if (autoReport) {
+      if (retryOnFailure) {
+        // Plan-B recovery: report the failure via previous AND fetch the next-best URL in one call.
+        const planB = await client.tryFindPageUrl({
+          site: find.site || site,
+          goal,
+          currentUrl: finalUrl,
+          rig,
+          storeGoal: opts.storeGoal ?? options.storeGoal,
+          previous: { report_token: find.report_token, outcome, final_url: finalUrl },
+        });
+        reported = Boolean(planB);
+        lastToken = null;
+        if (
+          planB?.ready &&
+          isReadyUrl(planB.url) &&
+          planB.url !== targetUrl &&
+          sameSite(planB.url, targetUrl)
+        ) {
+          activeFind = planB;
+          activeResponse = await originalGoto(planB.url, {
+            waitUntil: opts.waitUntil ?? "domcontentloaded",
+            timeout: opts.timeout,
+          });
+          activeFinalUrl = activeResponse?.url() || page.url() || planB.url;
+          const retryTitle = await page.title().catch(() => "");
+          activeOutcome = classifyNavigationOutcome({
+            status: activeResponse ? activeResponse.status() : null,
+            finalUrl: activeFinalUrl,
+            title: retryTitle,
+            goal,
+          });
+          lastToken = planB.report_token ?? null;
+          lastFinalUrl = activeFinalUrl;
+          if (activeOutcome === "ok" && planB.report_token) {
+            pendingPrevious = {
+              report_token: planB.report_token,
+              outcome: "ok",
+              final_url: activeFinalUrl,
+            };
+          } else if (
+            autoReport &&
+            planB.report_token &&
+            activeOutcome &&
+            AUTO_REPORT_OUTCOMES.has(activeOutcome)
+          ) {
+            const ok2 = await report(planB.report_token, activeOutcome, activeFinalUrl);
+            if (ok2) lastToken = null;
+          }
+        }
+      } else if (autoReport) {
         reported = await report(find.report_token, outcome, finalUrl);
         if (reported) lastToken = null;
       } else {
         pendingPrevious = { report_token: find.report_token, outcome, final_url: finalUrl };
       }
+    } else if (openedFindUrl && find?.report_token && outcome === "ok") {
+      // Lazily piggyback "ok" onto the next gotoGoal call without burning lastToken,
+      // so an explicit reportLast("wrong_page", note) still takes precedence.
+      pendingPrevious = { report_token: find.report_token, outcome: "ok", final_url: finalUrl };
     }
 
-    return { find, response, finalUrl, outcome, reported };
+    return {
+      find: activeFind,
+      response: activeResponse,
+      finalUrl: activeFinalUrl,
+      outcome: activeOutcome,
+      reported,
+    };
   }
 
   if (options.recoverOn404) {
@@ -286,9 +359,9 @@ export function attachAgentCommons(
   return {
     client,
     gotoGoal,
-    async reportLast(outcome: OutcomeKind): Promise<boolean> {
+    async reportLast(outcome: OutcomeKind, note?: string): Promise<boolean> {
       if (!lastToken) return false;
-      const ok = await report(lastToken, outcome, lastFinalUrl ?? page.url());
+      const ok = await report(lastToken, outcome, lastFinalUrl ?? page.url(), note);
       if (ok) {
         lastToken = null;
         pendingPrevious = undefined;

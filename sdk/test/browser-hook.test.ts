@@ -317,4 +317,75 @@ describe("Playwright browser hook (sdk/src/browser-hook.ts)", () => {
     const hook2 = attachAgentCommons(page, { client: new AgentCommons({ fetch: fakeFetch }) });
     hook2.detach();
   });
+
+  it("supports retryOnFailure Plan-B recovery, reportLast notes, and passive ok piggybacking", async () => {
+    const findBodies: Array<Record<string, unknown>> = [];
+    const reportBodies: Array<Record<string, unknown>> = [];
+    const fakeFetch: typeof fetch = async (url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (String(url).endsWith("/v1/report")) {
+        reportBodies.push(body);
+        return new Response(JSON.stringify({ accepted: true }), { status: 200 });
+      }
+      findBodies.push(body);
+      const prev = body.previous as { outcome?: string } | undefined;
+      const target =
+        prev?.outcome === "404"
+          ? "https://www.amtrak.com/tickets/train-status-v2.html"
+          : String(body.goal).includes("status")
+            ? "https://www.amtrak.com/old-404"
+            : "https://www.amtrak.com/stations";
+      return new Response(
+        JSON.stringify({
+          site: "amtrak.com",
+          mapped: true,
+          way_in: "plain HTTP request works",
+          url: target,
+          ready: true,
+          notes: "",
+          fallbacks: [],
+          report_token: prev?.outcome === "404" ? "rt2.planb" : "rt2.first",
+          report_url: "https://agent-commons.org/r/rt2.first/ok",
+          cached: false,
+          took_ms: 12,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const { page, visited } = makeFakePage({
+      "https://www.amtrak.com/old-404": { status: 404, title: "Not Found" },
+      "https://www.amtrak.com/tickets/train-status-v2.html": { status: 200, title: "Train Status" },
+      "https://www.amtrak.com/stations": { status: 200, title: "Stations" },
+    });
+
+    const hook = attachAgentCommons(page, {
+      client: new AgentCommons({ fetch: fakeFetch }),
+      retryOnFailure: true,
+    });
+
+    // 1. First URL 404s -> retryOnFailure sends previous=404 to /v1/find and opens Plan B automatically!
+    const r1 = await hook.gotoGoal("amtrak.com", "check train status");
+    expect(r1.outcome).toBe("ok");
+    expect(r1.reported).toBe(true);
+    expect(r1.finalUrl).toBe("https://www.amtrak.com/tickets/train-status-v2.html");
+    expect(visited).toEqual([
+      "https://www.amtrak.com/old-404",
+      "https://www.amtrak.com/tickets/train-status-v2.html",
+    ]);
+    expect(findBodies[1]?.previous).toMatchObject({ report_token: "rt2.first", outcome: "404" });
+
+    // 2. Moving to next goal passively piggybacks "ok" from Plan B without an extra /v1/report call!
+    await hook.gotoGoal("amtrak.com", "browse stations");
+    expect(findBodies[2]?.previous).toMatchObject({ report_token: "rt2.planb", outcome: "ok" });
+    expect(reportBodies).toHaveLength(0);
+
+    // 3. Explicit reportLast forwards optional semantic gotcha note.
+    expect(await hook.reportLast("ok", "Dismiss ZIP modal first")).toBe(true);
+    expect(reportBodies[0]).toMatchObject({
+      report_token: "rt2.first",
+      outcome: "ok",
+      note: "Dismiss ZIP modal first",
+    });
+  });
 });

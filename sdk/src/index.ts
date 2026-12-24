@@ -121,6 +121,70 @@ export interface ClientOptions {
   fetch?: typeof globalThis.fetch;
 }
 
+export class AgentCommonsError extends Error {
+  readonly status?: number;
+  readonly code: string;
+  readonly reason: string;
+  readonly retryable: boolean;
+  readonly retryAfter?: number;
+  readonly endpoint: string;
+
+  constructor(opts: {
+    message: string;
+    endpoint: string;
+    status?: number;
+    code: string;
+    reason: string;
+    retryable: boolean;
+    retryAfter?: number;
+  }) {
+    super(opts.message);
+    this.name = "AgentCommonsError";
+    this.endpoint = opts.endpoint;
+    this.status = opts.status;
+    this.code = opts.code;
+    this.reason = opts.reason;
+    this.retryable = opts.retryable;
+    this.retryAfter = opts.retryAfter;
+  }
+}
+
+function buildHttpError(endpoint: string, res: Response, bodyText: string): AgentCommonsError {
+  let reason = bodyText.trim() || `HTTP ${res.status}`;
+  try {
+    const parsed = JSON.parse(bodyText) as { error?: unknown; message?: unknown };
+    if (typeof parsed.error === "string" && parsed.error.trim()) {
+      reason = parsed.error.trim();
+    } else if (typeof parsed.message === "string" && parsed.message.trim()) {
+      reason = parsed.message.trim();
+    }
+  } catch {
+    // non-JSON response body
+  }
+  const rawRetryAfter = res.headers.get("retry-after");
+  const parsedRetryAfter = rawRetryAfter ? Number.parseInt(rawRetryAfter, 10) : Number.NaN;
+  const retryAfter = Number.isFinite(parsedRetryAfter) ? parsedRetryAfter : undefined;
+  const code =
+    res.status === 429
+      ? "rate_limited"
+      : res.status === 400
+        ? "invalid_input"
+        : res.status === 404
+          ? "not_found"
+          : res.status >= 500
+            ? "server_error"
+            : "http_error";
+  return new AgentCommonsError({
+    message: `Agent Commons ${endpoint} failed (${res.status}): ${bodyText}`,
+    endpoint,
+    status: res.status,
+    code,
+    reason,
+    retryable: res.status === 429 || res.status >= 500,
+    retryAfter,
+  });
+}
+
 export class AgentCommons {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
@@ -174,7 +238,7 @@ export class AgentCommons {
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(`Agent Commons /v1/find failed (${res.status}): ${text}`);
+      throw buildHttpError("/v1/find", res, text);
     }
     return (await res.json()) as FindResult;
   }
@@ -189,7 +253,7 @@ export class AgentCommons {
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(`Agent Commons /v1/find/batch failed (${res.status}): ${text}`);
+      throw buildHttpError("/v1/find/batch", res, text);
     }
     return (await res.json()) as BatchFindResult;
   }
@@ -208,7 +272,7 @@ export class AgentCommons {
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(`Agent Commons /v1/discover failed (${res.status}): ${text}`);
+      throw buildHttpError("/v1/discover", res, text);
     }
     return (await res.json()) as DiscoverResult;
   }

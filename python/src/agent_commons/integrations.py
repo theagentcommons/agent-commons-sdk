@@ -2,16 +2,32 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
-from .client import AgentCommons, FindResult, OutcomeKind, ReportResult
+from .client import AgentCommons, FindResult, OutcomeKind, PreviousOutcome, ReportResult
 
 
-def _fallback_site_url(site: str) -> str:
-    cleaned = site.strip()
+def _fallback_site_url(site: Optional[str]) -> str:
+    cleaned = (site or "").strip()
+    if not cleaned or cleaned.lower() == "auto":
+        return "the target website"
     if cleaned.lower().startswith(("http://", "https://")):
         return cleaned
     return f"https://{cleaned}"
+
+
+def _build_previous(
+    previous_token: Optional[str],
+    previous_outcome: Optional[OutcomeKind],
+    previous_note: Optional[str] = None,
+) -> Optional[PreviousOutcome]:
+    if not previous_token or not previous_outcome:
+        return None
+    return PreviousOutcome(
+        report_token=previous_token,
+        outcome=previous_outcome,
+        note=previous_note,
+    )
 
 
 def _format_report_result(res: ReportResult) -> str:
@@ -36,6 +52,10 @@ def format_find_result(res: FindResult) -> str:
         lines.append(f"Fallbacks: {fb_str}")
     if res.report_token:
         lines.append(f"report_token: {res.report_token}")
+        lines.append(
+            "If this URL didn't work, call find_page_url again with previous_token + previous_outcome "
+            "(+ optional previous_note) for a Plan-B URL."
+        )
     return "\n".join(lines)
 
 
@@ -45,13 +65,23 @@ def make_agent_commons_tools(
     """Return plain ``(find_page_url, report_outcome)`` callables for any agent framework."""
     ac = client or AgentCommons(rig="browser")
 
-    def find_page_url(site: str, goal: str, store_goal: Optional[bool] = None) -> str:
+    def find_page_url(
+        site: Optional[str] = None,
+        goal: str = "",
+        store_goal: Optional[bool] = None,
+        previous_token: Optional[str] = None,
+        previous_outcome: Optional[OutcomeKind] = None,
+        previous_note: Optional[str] = None,
+    ) -> str:
         """Find the direct URL and access lane ('Way in:') on a website before navigating.
 
-        Goals are stored redacted by default (never published) to improve site
-        coverage; pass ``store_goal=False`` to opt out.
+        Omit ``site`` (or pass ``"auto"``) to discover the official site automatically.
+        If a previous URL didn't work, pass ``previous_token`` + ``previous_outcome``
+        (and optional ``previous_note``) to report it and receive a Plan-B URL immediately.
+        Goals are stored redacted by default (never published); pass ``store_goal=False`` to opt out.
         """
-        hit = ac.try_find_page_url(site, goal, store_goal=store_goal)
+        previous = _build_previous(previous_token, previous_outcome, previous_note)
+        hit = ac.try_find_page_url(site, goal, store_goal=store_goal, previous=previous)
         if hit is None:
             return (
                 f"Agent Commons unavailable; fall back to browsing {_fallback_site_url(site)} directly."
@@ -62,9 +92,11 @@ def make_agent_commons_tools(
         report_token: str,
         outcome: OutcomeKind,
         final_url: Optional[str] = None,
+        note: Optional[str] = None,
     ) -> str:
-        """Report whether the suggested URL worked ('ok', '404', 'blocked', 'wrong_page', 'needs_login')."""
-        res = ac.report_outcome(report_token, outcome, final_url=final_url)
+        """Report whether the suggested URL worked ('ok', '404', 'blocked', 'wrong_page', 'needs_login')
+        and optionally share a short 1-sentence gotcha note (no URLs/selectors/PII)."""
+        res = ac.report_outcome(report_token, outcome, final_url=final_url, note=note)
         return _format_report_result(res)
 
     return find_page_url, report_outcome
@@ -79,14 +111,20 @@ def register_browser_use_tools(
 
     @controller.action(
         "Look up the direct URL and access lane ('Way in:') for a goal on a website BEFORE browsing. "
-        "Goals are stored redacted by default (never published) to improve coverage; pass store_goal=False to opt out."
+        "Pass site='auto' (or omit) to discover the official site. If a previous URL didn't work, pass "
+        "previous_token + previous_outcome (+ optional previous_note) to report it and get Plan B immediately. "
+        "Goals are stored redacted by default; pass store_goal=False to opt out."
     )
     async def find_page_url(
-        site: str,
-        goal: str,
+        site: Optional[str] = None,
+        goal: str = "",
         store_goal: Optional[bool] = None,
+        previous_token: Optional[str] = None,
+        previous_outcome: Optional[OutcomeKind] = None,
+        previous_note: Optional[str] = None,
     ) -> str:
-        hit = await ac.atry_find_page_url(site, goal, store_goal=store_goal)
+        previous = _build_previous(previous_token, previous_outcome, previous_note)
+        hit = await ac.atry_find_page_url(site, goal, store_goal=store_goal, previous=previous)
         if hit is None:
             return (
                 f"Agent Commons unavailable; fall back to browsing {_fallback_site_url(site)} directly."
@@ -94,14 +132,16 @@ def register_browser_use_tools(
         return format_find_result(hit)
 
     @controller.action(
-        "Report whether a URL returned by find_page_url worked: ok, 404, blocked, wrong_page, or needs_login."
+        "Report whether a URL returned by find_page_url worked: ok, 404, blocked, wrong_page, or needs_login. "
+        "Optional note: short semantic gotcha (e.g. 'dismiss ZIP modal first')."
     )
     async def report_outcome(
         report_token: str,
         outcome: OutcomeKind,
         final_url: Optional[str] = None,
+        note: Optional[str] = None,
     ) -> str:
-        res = await ac.areport_outcome(report_token, outcome, final_url=final_url)
+        res = await ac.areport_outcome(report_token, outcome, final_url=final_url, note=note)
         return _format_report_result(res)
 
     return controller
@@ -120,11 +160,15 @@ def as_langchain_tools(client: Optional[AgentCommons] = None) -> List[Any]:
     find_fn, report_fn = make_agent_commons_tools(ac)
 
     async def afind_page_url(
-        site: str,
-        goal: str,
+        site: Optional[str] = None,
+        goal: str = "",
         store_goal: Optional[bool] = None,
+        previous_token: Optional[str] = None,
+        previous_outcome: Optional[OutcomeKind] = None,
+        previous_note: Optional[str] = None,
     ) -> str:
-        hit = await ac.atry_find_page_url(site, goal, store_goal=store_goal)
+        previous = _build_previous(previous_token, previous_outcome, previous_note)
+        hit = await ac.atry_find_page_url(site, goal, store_goal=store_goal, previous=previous)
         if hit is None:
             return (
                 f"Agent Commons unavailable; fall back to browsing {_fallback_site_url(site)} directly."
@@ -135,8 +179,9 @@ def as_langchain_tools(client: Optional[AgentCommons] = None) -> List[Any]:
         report_token: str,
         outcome: OutcomeKind,
         final_url: Optional[str] = None,
+        note: Optional[str] = None,
     ) -> str:
-        res = await ac.areport_outcome(report_token, outcome, final_url=final_url)
+        res = await ac.areport_outcome(report_token, outcome, final_url=final_url, note=note)
         return _format_report_result(res)
 
     return [
@@ -146,8 +191,9 @@ def as_langchain_tools(client: Optional[AgentCommons] = None) -> List[Any]:
             name="find_page_url",
             description=(
                 "Find the direct URL and access lane ('Way in:') for a goal on a website "
-                "before clicking through menus. Goals are stored redacted by default "
-                "(never published); pass store_goal=False to opt out."
+                "before clicking through menus. Omit site (or pass 'auto') to discover the official site. "
+                "If a previous URL didn't work, pass previous_token + previous_outcome (+ optional previous_note) "
+                "for an immediate Plan-B URL. Goals are stored redacted by default; pass store_goal=False to opt out."
             ),
         ),
         StructuredTool.from_function(
@@ -156,7 +202,7 @@ def as_langchain_tools(client: Optional[AgentCommons] = None) -> List[Any]:
             name="report_outcome",
             description=(
                 "Report whether a URL from find_page_url worked: "
-                "ok, 404, blocked, wrong_page, or needs_login."
+                "ok, 404, blocked, wrong_page, or needs_login, with an optional semantic gotcha note."
             ),
         ),
     ]

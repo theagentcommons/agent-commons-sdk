@@ -157,6 +157,7 @@ class AgentCommonsBrowserHook:
         rig: str = "browser",
         store_goal: Optional[bool] = None,
         auto_report: bool = True,
+        retry_on_failure: bool = False,
         recover_on_404: bool = False,
     ) -> None:
         self._page = page
@@ -164,6 +165,7 @@ class AgentCommonsBrowserHook:
         self._rig = rig
         self._store_goal = store_goal
         self._auto_report = auto_report
+        self._retry_on_failure = retry_on_failure
         self._original_goto: Callable[..., Awaitable[Any]] = page.goto
         self._patched_goto: bool = False
         self._had_instance_goto: bool = False
@@ -175,13 +177,20 @@ class AgentCommonsBrowserHook:
         if recover_on_404:
             self._install_404_recovery()
 
-    async def _report(self, token: str, outcome: OutcomeKind, final_url: str) -> bool:
+    async def _report(
+        self,
+        token: str,
+        outcome: OutcomeKind,
+        final_url: str,
+        note: Optional[str] = None,
+    ) -> bool:
         try:
             res = await self.client.areport_outcome(
                 token,
                 outcome,
                 rig=self._rig,
                 final_url=final_url,
+                note=note,
             )
             return bool(res.accepted and not res.duplicate)
         except Exception:
@@ -319,6 +328,11 @@ class AgentCommonsBrowserHook:
             goal=goal,
         )
 
+        active_find = find
+        active_response = response
+        active_final_url = final_url
+        active_outcome = outcome
+
         # Only bind a report_token when we actually opened find.url.
         self._last_token = find.report_token if (opened_find_url and find and find.report_token) else None
         self._last_final_url = final_url
@@ -330,7 +344,65 @@ class AgentCommonsBrowserHook:
             and find.report_token
             and outcome in _AUTO_REPORT_OUTCOMES
         ):
-            if self._auto_report:
+            if self._retry_on_failure:
+                # Plan-B recovery: report the failure via previous AND fetch the next-best URL in one call.
+                plan_b = await self.client.atry_find_page_url(
+                    find.site or site,
+                    goal,
+                    current_url=final_url,
+                    rig=self._rig,
+                    store_goal=self._store_goal if store_goal is None else store_goal,
+                    previous=PreviousOutcome(
+                        report_token=find.report_token,
+                        outcome=outcome,
+                        final_url=final_url,
+                    ),
+                )
+                reported = plan_b is not None
+                self._last_token = None
+                if (
+                    plan_b is not None
+                    and plan_b.ready
+                    and _is_ready_url(plan_b.url)
+                    and plan_b.url != target_url
+                    and _same_site(plan_b.url, target_url)
+                ):
+                    active_find = plan_b
+                    active_response = await self._original_goto(plan_b.url, **goto_kwargs)
+                    active_final_url = (
+                        _read_attr_or_call(active_response, "url", None)
+                        or _read_attr_or_call(self._page, "url", None)
+                        or plan_b.url
+                    )
+                    try:
+                        retry_title = await self._page.title()
+                    except Exception:
+                        retry_title = ""
+                    active_outcome = classify_navigation_outcome(
+                        status=_read_attr_or_call(active_response, "status", None),
+                        final_url=active_final_url,
+                        title=retry_title,
+                        goal=goal,
+                    )
+                    self._last_token = plan_b.report_token or None
+                    self._last_final_url = active_final_url
+                    if active_outcome == "ok" and plan_b.report_token:
+                        self._pending_previous = PreviousOutcome(
+                            report_token=plan_b.report_token,
+                            outcome="ok",
+                            final_url=active_final_url,
+                        )
+                    elif (
+                        self._auto_report
+                        and plan_b.report_token
+                        and active_outcome in _AUTO_REPORT_OUTCOMES
+                    ):
+                        ok2 = await self._report(
+                            plan_b.report_token, active_outcome, active_final_url
+                        )
+                        if ok2:
+                            self._last_token = None
+            elif self._auto_report:
                 reported = await self._report(find.report_token, outcome, final_url)
                 if reported:
                     self._last_token = None
@@ -340,21 +412,31 @@ class AgentCommonsBrowserHook:
                     outcome=outcome,
                     final_url=final_url,
                 )
+        elif opened_find_url and find is not None and find.report_token and outcome == "ok":
+            # Lazily piggyback "ok" onto the next goto_goal call without burning _last_token,
+            # so an explicit report_last("wrong_page", note=...) still takes precedence.
+            self._pending_previous = PreviousOutcome(
+                report_token=find.report_token,
+                outcome="ok",
+                final_url=final_url,
+            )
 
         return NavigateGoalResult(
-            find=find,
-            response=response,
-            final_url=final_url,
-            outcome=outcome,
+            find=active_find,
+            response=active_response,
+            final_url=active_final_url,
+            outcome=active_outcome,
             reported=reported,
         )
 
-    async def report_last(self, outcome: OutcomeKind) -> bool:
-        """Report an explicit outcome (e.g. 'ok' or 'wrong_page') for the last navigation."""
+    async def report_last(
+        self, outcome: OutcomeKind, *, note: Optional[str] = None
+    ) -> bool:
+        """Report an explicit outcome (e.g. 'ok' or 'wrong_page') and optional gotcha for the last navigation."""
         if not self._last_token:
             return False
         final_url = self._last_final_url or str(_read_attr_or_call(self._page, "url", "") or "")
-        ok = await self._report(self._last_token, outcome, final_url)
+        ok = await self._report(self._last_token, outcome, final_url, note=note)
         if ok:
             self._last_token = None
             self._pending_previous = None
@@ -384,6 +466,7 @@ def attach_agent_commons(
     rig: str = "browser",
     store_goal: Optional[bool] = None,
     auto_report: bool = True,
+    retry_on_failure: bool = False,
     recover_on_404: bool = False,
 ) -> AgentCommonsBrowserHook:
     """Attach Agent Commons to an async Playwright Page."""
@@ -401,6 +484,7 @@ def attach_agent_commons(
         rig=rig,
         store_goal=store_goal,
         auto_report=auto_report,
+        retry_on_failure=retry_on_failure,
         recover_on_404=recover_on_404,
     )
     _ATTACHED_PAGES.add(page)

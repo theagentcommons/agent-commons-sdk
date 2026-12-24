@@ -598,6 +598,65 @@ class TestIntegrations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("rate limit exceeded", err_msg)
         self.assertNotIn("duplicate", err_msg)
 
+    async def test_retry_on_failure_and_integrations_plan_b_previous(self) -> None:
+        find_payloads: List[Dict[str, Any]] = []
+        report_payloads: List[Dict[str, Any]] = []
+
+        def transport(
+            _m: str, url: str, _h: Dict[str, str], body: Optional[bytes], _t: float
+        ) -> Tuple[int, bytes]:
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            if url.endswith("/v1/report"):
+                report_payloads.append(payload)
+                return 200, _json_bytes({"accepted": True})
+            find_payloads.append(payload)
+            prev = payload.get("previous") or {}
+            if prev.get("outcome") == "404":
+                return 200, _json_bytes(
+                    _sample_find(
+                        url="https://www.amtrak.com/tickets/train-status-v2.html",
+                        report_token="rt2.planb",
+                    )
+                )
+            return 200, _json_bytes(
+                _sample_find(url="https://www.amtrak.com/old-404", report_token="rt2.first")
+            )
+
+        page = _FakePage(
+            {
+                "https://www.amtrak.com/old-404": _FakeResponse(404, "https://www.amtrak.com/old-404"),
+                "https://www.amtrak.com/tickets/train-status-v2.html": _FakeResponse(
+                    200, "https://www.amtrak.com/tickets/train-status-v2.html"
+                ),
+            }
+        )
+        ac = AgentCommons(transport=transport)
+        hook = attach_agent_commons(page, client=ac, retry_on_failure=True)
+        nav = await hook.goto_goal("amtrak.com", "train status")
+        self.assertEqual(nav.outcome, "ok")
+        self.assertTrue(nav.reported)
+        self.assertEqual(nav.final_url, "https://www.amtrak.com/tickets/train-status-v2.html")
+        self.assertEqual(find_payloads[1]["previous"]["outcome"], "404")
+
+        # Explicit report_last forwards optional semantic gotcha note
+        self.assertTrue(await hook.report_last("ok", note="Dismiss ZIP modal first"))
+        self.assertEqual(report_payloads[0]["note"], "Dismiss ZIP modal first")
+        hook.detach()
+
+        # Plain tools & browser-use forward previous_token + previous_outcome + previous_note
+        find_fn, report_fn = make_agent_commons_tools(ac)
+        out = find_fn(
+            None,
+            "train status",
+            previous_token="rt2.first",
+            previous_outcome="404",
+            previous_note="Old link 404ed",
+        )
+        self.assertIn("train-status-v2.html", out)
+        self.assertEqual(find_payloads[-1]["previous"]["note"], "Old link 404ed")
+        self.assertIn("Reported.", report_fn("rt2.planb", "ok", note="Fast lookup"))
+        self.assertEqual(report_payloads[-1]["note"], "Fast lookup")
+
         # Fallback message must not double-prefix https://
         ac_down = AgentCommons(transport=lambda *_a: (_ for _ in ()).throw(TimeoutError("down")))
         find_down, _ = make_agent_commons_tools(ac_down)
