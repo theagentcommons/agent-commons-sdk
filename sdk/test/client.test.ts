@@ -244,7 +244,7 @@ describe("@theagentcommons/sdk", () => {
 
     // Stdio MCP server returns structured isError responses instead of throwing opaque failures
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const mcpServer = createStdioMcpServer(client, "0.2.2");
+    const mcpServer = createStdioMcpServer(client, "0.3.0");
     const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
     await mcpServer.connect(serverTransport);
     await mcpClient.connect(clientTransport);

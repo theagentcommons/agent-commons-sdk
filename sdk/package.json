@@ -1,7 +1,7 @@
 {
   "name": "@theagentcommons/sdk",
   "mcpName": "org.agent-commons/agent-commons",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "TypeScript client, Playwright browser hook, and stdio MCP CLI for Agent Commons",
   "license": "Apache-2.0",
   "homepage": "https://agent-commons.org",
@@ -40,11 +40,12 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "tsc -b",
-    "prepack": "npm run build"
+    "prepack": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -b --force"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

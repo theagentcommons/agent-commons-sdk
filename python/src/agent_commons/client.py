@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
