@@ -11,10 +11,11 @@ from __future__ import annotations
 import re
 import urllib.parse
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Optional, Protocol
 
 from .client import AgentCommons, FindResult, OutcomeKind, PreviousOutcome
+from .endpoint_sniffer import EndpointSniffer
 
 _CHALLENGE_TITLE = re.compile(
     r"just a moment|attention required|access denied|verify you are human|"
@@ -159,6 +160,7 @@ class AgentCommonsBrowserHook:
         auto_report: bool = True,
         retry_on_failure: bool = False,
         recover_on_404: bool = False,
+        sniff_data_endpoints: bool = False,
     ) -> None:
         self._page = page
         self.client = client
@@ -173,9 +175,37 @@ class AgentCommonsBrowserHook:
         self._last_token: Optional[str] = None
         self._last_final_url: Optional[str] = None
         self._pending_previous: Optional[PreviousOutcome] = None
+        self._sniffer: Optional[EndpointSniffer] = (
+            EndpointSniffer(page) if sniff_data_endpoints is True else None
+        )
 
         if recover_on_404:
             self._install_404_recovery()
+
+    def _endpoint_for(self, token: str, outcome: OutcomeKind) -> Optional[str]:
+        """Sniffed endpoint for this token's navigation, only when the page itself loaded normally."""
+        if self._sniffer is None or outcome not in ("ok", "wrong_page"):
+            return None
+        return self._sniffer.candidate_for(token)
+
+    def _begin_sniffing(self, find: FindResult) -> None:
+        if self._sniffer is not None and find.report_token:
+            self._sniffer.begin(find.report_token, find.site)
+
+    def _settle_sniffer(
+        self, token: str, response: Any, outcome: Optional[OutcomeKind]
+    ) -> None:
+        """Keep sniffing only when a new page really opened and looks fine."""
+        if self._sniffer is None:
+            return
+        if token and response is not None and outcome == "ok":
+            self._sniffer.confirm(token, str(_read_attr_or_call(response, "url", "") or ""))
+        else:
+            self._sniffer.stop()
+
+    def _stop_sniffing(self) -> None:
+        if self._sniffer is not None:
+            self._sniffer.stop()
 
     async def _report(
         self,
@@ -191,6 +221,7 @@ class AgentCommonsBrowserHook:
                 rig=self._rig,
                 final_url=final_url,
                 note=note,
+                data_endpoint=self._endpoint_for(token, outcome),
             )
             return bool(res.accepted and not res.duplicate)
         except Exception:
@@ -225,6 +256,7 @@ class AgentCommonsBrowserHook:
                         and hit.url != url
                         and _same_site(hit.url, url)
                     ):
+                        self._begin_sniffing(hit)
                         retry_resp = await original_goto(hit.url, *args, **kwargs)
                         final_url = (
                             _read_attr_or_call(retry_resp, "url", None)
@@ -240,6 +272,7 @@ class AgentCommonsBrowserHook:
                             final_url=final_url,
                             title=title,
                         )
+                        self._settle_sniffer(hit.report_token, retry_resp, outcome)
                         self._last_token = hit.report_token or None
                         self._last_final_url = final_url
                         if (
@@ -273,15 +306,21 @@ class AgentCommonsBrowserHook:
         unlike ``AgentCommons(timeout_s=...)`` which is in seconds.
         """
         current_url = str(_read_attr_or_call(self._page, "url", "") or "")
+        previous = self._pending_previous
+        if previous is not None:
+            endpoint = self._endpoint_for(previous.report_token, previous.outcome)
+            if endpoint:
+                previous = replace(previous, data_endpoint=endpoint)
         find = await self.client.atry_find_page_url(
             site,
             goal,
             current_url=current_url if re.match(r"^https?://", current_url) else None,
             rig=self._rig,
             store_goal=self._store_goal if store_goal is None else store_goal,
-            previous=self._pending_previous,
+            previous=previous,
         )
         self._pending_previous = None
+        self._stop_sniffing()
 
         opened_find_url = bool(find and find.ready and _is_ready_url(find.url))
         ready_fallback = (
@@ -311,6 +350,8 @@ class AgentCommonsBrowserHook:
         goto_kwargs: dict[str, Any] = {"wait_until": wait_until}
         if timeout is not None:
             goto_kwargs["timeout"] = timeout
+        if opened_find_url and find is not None:
+            self._begin_sniffing(find)
         response = await self._original_goto(target_url, **goto_kwargs)
         final_url = (
             _read_attr_or_call(response, "url", None)
@@ -327,6 +368,9 @@ class AgentCommonsBrowserHook:
             title=title,
             goal=goal,
         )
+
+        if find is not None:
+            self._settle_sniffer(find.report_token, response, outcome)
 
         active_find = find
         active_response = response
@@ -368,6 +412,7 @@ class AgentCommonsBrowserHook:
                     and _same_site(plan_b.url, target_url)
                 ):
                     active_find = plan_b
+                    self._begin_sniffing(plan_b)
                     active_response = await self._original_goto(plan_b.url, **goto_kwargs)
                     active_final_url = (
                         _read_attr_or_call(active_response, "url", None)
@@ -384,6 +429,7 @@ class AgentCommonsBrowserHook:
                         title=retry_title,
                         goal=goal,
                     )
+                    self._settle_sniffer(plan_b.report_token, active_response, active_outcome)
                     self._last_token = plan_b.report_token or None
                     self._last_final_url = active_final_url
                     if active_outcome == "ok" and plan_b.report_token:
@@ -440,6 +486,7 @@ class AgentCommonsBrowserHook:
         if ok:
             self._last_token = None
             self._pending_previous = None
+            self._stop_sniffing()
         return ok
 
     def detach(self) -> None:
@@ -447,6 +494,8 @@ class AgentCommonsBrowserHook:
         if self._detached:
             return
         self._detached = True
+        if self._sniffer is not None:
+            self._sniffer.detach()
         if self._patched_goto:
             if self._had_instance_goto:
                 self._page.goto = self._original_goto
@@ -468,8 +517,14 @@ def attach_agent_commons(
     auto_report: bool = True,
     retry_on_failure: bool = False,
     recover_on_404: bool = False,
+    sniff_data_endpoints: bool = False,
 ) -> AgentCommonsBrowserHook:
-    """Attach Agent Commons to an async Playwright Page."""
+    """Attach Agent Commons to an async Playwright Page.
+
+    ``sniff_data_endpoints=True`` notices public same-site JSON endpoints the opened page loads
+    and sends at most one URL per navigation (host + path only) with the next ``ok`` or
+    ``wrong_page`` report.
+    """
     if page in _ATTACHED_PAGES:
         raise RuntimeError(
             "Agent Commons hook is already attached to this page; call detach() first."
@@ -486,6 +541,7 @@ def attach_agent_commons(
         auto_report=auto_report,
         retry_on_failure=retry_on_failure,
         recover_on_404=recover_on_404,
+        sniff_data_endpoints=sniff_data_endpoints,
     )
     _ATTACHED_PAGES.add(page)
     return hook

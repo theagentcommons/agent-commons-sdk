@@ -10,6 +10,7 @@
     "ai-agents",
     "browser-agent",
     "playwright",
+    "stagehand",
     "mcp",
     "model-context-protocol"
   ],
@@ -27,6 +28,10 @@
     "./browser-hook": {
       "types": "./dist/browser-hook.d.ts",
       "import": "./dist/browser-hook.js"
+    },
+    "./stagehand": {
+      "types": "./dist/stagehand.d.ts",
+      "import": "./dist/stagehand.js"
     }
   },
   "bin": {

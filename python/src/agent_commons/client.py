@@ -285,6 +285,7 @@ class PreviousOutcome:
     outcome: OutcomeKind
     final_url: Optional[str] = None
     note: Optional[str] = None
+    data_endpoint: Optional[str] = None
 
     def to_payload(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -296,6 +297,8 @@ class PreviousOutcome:
             payload["final_url"] = clean_url
         if self.note and self.note.strip():
             payload["note"] = self.note.strip()[:160]
+        if self.data_endpoint and self.data_endpoint.strip():
+            payload["data_endpoint"] = self.data_endpoint.strip()[:512]
         return payload
 
 
@@ -543,6 +546,7 @@ class AgentCommons:
         rig: Optional[str] = None,
         final_url: Optional[str] = None,
         note: Optional[str] = None,
+        data_endpoint: Optional[str] = None,
     ) -> ReportResult:
         """Report whether a suggested URL worked. Always fail-safe; never raises."""
         payload: Dict[str, Any] = {
@@ -557,6 +561,8 @@ class AgentCommons:
             payload["final_url"] = clean_final
         if note and note.strip():
             payload["note"] = note.strip()[:160]
+        if data_endpoint and data_endpoint.strip():
+            payload["data_endpoint"] = data_endpoint.strip()[:512]
 
         try:
             status, raw = self._transport(
@@ -709,6 +715,7 @@ class AgentCommons:
         rig: Optional[str] = None,
         final_url: Optional[str] = None,
         note: Optional[str] = None,
+        data_endpoint: Optional[str] = None,
     ) -> ReportResult:
         return await asyncio.to_thread(
             self.report_outcome,
@@ -717,6 +724,7 @@ class AgentCommons:
             rig=rig,
             final_url=final_url,
             note=note,
+            data_endpoint=data_endpoint,
         )
 
     async def aget_site(self, site: str) -> Optional[SitePreflight]:

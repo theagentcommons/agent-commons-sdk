@@ -97,6 +97,7 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
             outcome: z.enum(["ok", "404", "blocked", "wrong_page", "needs_login"]),
             final_url: z.string().optional(),
             note: z.string().max(160).optional(),
+            data_endpoint: z.string().max(512).optional(),
           })
           .optional()
           .describe("Optional piggyback outcome report for a previous find_page_url call"),
@@ -152,6 +153,13 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
           .max(160)
           .optional()
           .describe("Optional short semantic gotcha (8-160 chars, no URLs/selectors/PII)"),
+        data_endpoint: z
+          .string()
+          .max(512)
+          .optional()
+          .describe(
+            "Optional same-site public read-only JSON/OpenAPI/MCP URL discovered on this site (worker-verified before publishing)",
+          ),
       },
     },
     async (args) => {
@@ -162,6 +170,7 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
           rig: args.rig,
           finalUrl: args.final_url,
           note: args.note,
+          dataEndpoint: args.data_endpoint,
         });
         return {
           content: [{ type: "text", text: JSON.stringify(res) }],

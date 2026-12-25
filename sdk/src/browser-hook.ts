@@ -3,6 +3,7 @@
 // Wraps navigation to call /v1/find before opening pages and auto-reports objective failures
 // (404 / blocked / needs_login) so broken URLs are held immediately, while leaving
 // semantic outcomes (ok / wrong_page) to the caller via hook.reportLast().
+import { EndpointSniffer, type SniffablePageLike } from "./endpoint-sniffer.js";
 import { AgentCommons, type ClientOptions, type FindResult, type OutcomeKind } from "./index.js";
 
 export interface PlaywrightResponseLike {
@@ -10,7 +11,7 @@ export interface PlaywrightResponseLike {
   url(): string;
 }
 
-export interface PlaywrightPageLike {
+export interface PlaywrightPageLike extends SniffablePageLike {
   url(): string;
   title(): Promise<string>;
   goto(
@@ -35,6 +36,11 @@ export interface BrowserHookOptions {
   retryOnFailure?: boolean;
   /** When a direct goto() returns 404, try /v1/find once for a same-site recovery URL. */
   recoverOn404?: boolean;
+  /**
+   * Notice public same-site JSON endpoints the opened page loads, and send at most one URL per
+   * navigation (host + path only) with the next "ok"/"wrong_page" report (default: false).
+   */
+  sniffDataEndpoints?: boolean;
 }
 
 export interface NavigateGoalResult {
@@ -168,11 +174,17 @@ export function attachAgentCommons(
       : new AgentCommons({ rig, storeGoal: options.storeGoal, ...(options.client ?? {}) });
 
   const originalGoto = page.goto.bind(page);
+  const sniffer = options.sniffDataEndpoints === true ? new EndpointSniffer(page) : null;
   let lastToken: string | null = null;
   let lastFinalUrl: string | null = null;
   let pendingPrevious:
     | { report_token: string; outcome: OutcomeKind; final_url?: string; note?: string }
     | undefined;
+
+  /** Sniffed endpoint for this token's navigation, only when the page itself loaded normally. */
+  function endpointFor(token: string, outcome: OutcomeKind): string | undefined {
+    return outcome === "ok" || outcome === "wrong_page" ? sniffer?.candidateFor(token) : undefined;
+  }
 
   async function report(
     token: string,
@@ -187,12 +199,23 @@ export function attachAgentCommons(
         rig,
         finalUrl,
         note,
+        dataEndpoint: endpointFor(token, outcome),
       });
       return Boolean(r.accepted && !r.duplicate);
     } catch {
       // Fail open: reporting must never break browsing.
       return false;
     }
+  }
+
+  /** Keep sniffing only when a new page really opened and looks fine. */
+  function settleSniffer(
+    token: string,
+    response: PlaywrightResponseLike | null,
+    outcome: OutcomeKind | null,
+  ): void {
+    if (response && outcome === "ok") sniffer?.confirm(token, response.url());
+    else sniffer?.stop();
   }
 
   async function gotoGoal(
@@ -206,15 +229,21 @@ export function attachAgentCommons(
     } = {},
   ): Promise<NavigateGoalResult> {
     const currentUrl = page.url();
+    const dataEndpoint =
+      pendingPrevious && endpointFor(pendingPrevious.report_token, pendingPrevious.outcome);
     const find = await client.tryFindPageUrl({
       site,
       goal,
       currentUrl: /^https?:\/\//.test(currentUrl) ? currentUrl : undefined,
       rig,
       storeGoal: opts.storeGoal ?? options.storeGoal,
-      previous: pendingPrevious,
+      previous:
+        pendingPrevious && dataEndpoint
+          ? { ...pendingPrevious, data_endpoint: dataEndpoint }
+          : pendingPrevious,
     });
     pendingPrevious = undefined;
+    sniffer?.stop();
 
     const openedFindUrl = Boolean(find?.ready && isReadyUrl(find.url));
     const readyFallback = find?.fallbacks.find((f) => isReadyUrl(f.url))?.url;
@@ -225,6 +254,7 @@ export function attachAgentCommons(
 
     lastToken = null;
     lastFinalUrl = null;
+    if (openedFindUrl && find?.report_token) sniffer?.begin(find.report_token, find.site);
     const response = await originalGoto(targetUrl, {
       waitUntil: opts.waitUntil ?? "domcontentloaded",
       timeout: opts.timeout,
@@ -237,6 +267,8 @@ export function attachAgentCommons(
       title,
       goal,
     });
+
+    if (find?.report_token) settleSniffer(find.report_token, response, outcome);
 
     let activeFind = find;
     let activeResponse = response;
@@ -268,6 +300,7 @@ export function attachAgentCommons(
           sameSite(planB.url, targetUrl)
         ) {
           activeFind = planB;
+          if (planB.report_token) sniffer?.begin(planB.report_token, planB.site);
           activeResponse = await originalGoto(planB.url, {
             waitUntil: opts.waitUntil ?? "domcontentloaded",
             timeout: opts.timeout,
@@ -280,6 +313,7 @@ export function attachAgentCommons(
             title: retryTitle,
             goal,
           });
+          if (planB.report_token) settleSniffer(planB.report_token, activeResponse, activeOutcome);
           lastToken = planB.report_token ?? null;
           lastFinalUrl = activeFinalUrl;
           if (activeOutcome === "ok" && planB.report_token) {
@@ -334,6 +368,7 @@ export function attachAgentCommons(
             storeGoal: false,
           });
           if (hit?.ready && isReadyUrl(hit.url) && hit.url !== url && sameSite(hit.url, url)) {
+            if (hit.report_token) sniffer?.begin(hit.report_token, hit.site);
             const retryResp = await originalGoto(hit.url, gotoOpts);
             const finalUrl = retryResp?.url() || page.url() || hit.url;
             const title = await page.title().catch(() => "");
@@ -342,6 +377,7 @@ export function attachAgentCommons(
               finalUrl,
               title,
             });
+            if (hit.report_token) settleSniffer(hit.report_token, retryResp, outcome);
             lastToken = hit.report_token ?? null;
             lastFinalUrl = finalUrl;
             if (autoReport && hit.report_token && outcome && AUTO_REPORT_OUTCOMES.has(outcome)) {
@@ -365,10 +401,12 @@ export function attachAgentCommons(
       if (ok) {
         lastToken = null;
         pendingPrevious = undefined;
+        sniffer?.stop();
       }
       return ok;
     },
     detach() {
+      sniffer?.detach();
       page.goto = originalGoto;
       attachedPages.delete(page);
     },

@@ -29,6 +29,7 @@ export interface FindOptions {
     outcome: OutcomeKind;
     final_url?: string;
     note?: string;
+    data_endpoint?: string;
   };
 }
 
@@ -292,6 +293,7 @@ export class AgentCommons {
     rig?: string;
     finalUrl?: string;
     note?: string;
+    dataEndpoint?: string;
   }): Promise<ReportResult> {
     try {
       const res = await this.fetchImpl(`${this.baseUrl}/v1/report`, {
@@ -303,6 +305,7 @@ export class AgentCommons {
           rig: input.rig ?? this.defaultRig,
           final_url: sanitizeCurrentUrl(input.finalUrl),
           note: input.note?.trim() || undefined,
+          data_endpoint: input.dataEndpoint?.trim() || undefined,
         }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });

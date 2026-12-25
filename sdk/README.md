@@ -52,6 +52,29 @@ if (res.outcome === "ok") {
 }
 ```
 
+**Endpoint discovery (off by default):** with `sniffDataEndpoints: true`, the hook watches the pages it opens for public JSON endpoints on the same site. It sends at most one URL per page (host and path only) with your next `ok` or `wrong_page` report. It never sends response data, headers or cookies, and skips URLs with a query string and requests that look signed-in or personal.
+
+## Stagehand
+
+Works with Stagehand v2, v3 and v4, with no hard dependency. Shown for v4 (on v2/v3, pass your `stagehand` after `await stagehand.init()`):
+
+```ts
+import { localBrowser, Stagehand } from "@browserbasehq/stagehand";
+import { withAgentCommons } from "@theagentcommons/sdk/stagehand";
+
+const browser = await localBrowser.launch();
+const model = { modelName: "openai/gpt-5.4-mini", apiKey: process.env.OPENAI_API_KEY } as const;
+const stagehand = await Stagehand.create({ browser, model });
+const commons = withAgentCommons(stagehand, { retryOnFailure: true });
+
+const res = await commons.gotoGoal("amtrak.com", "check train status");
+console.log(res.finalUrl, res.wayIn, res.notes);
+await stagehand.act("open the train status form");
+await commons.reportLast("ok"); // or "wrong_page"
+```
+
+`404` / `blocked` / `needs_login` are reported automatically, and `retryOnFailure` then opens the next-best URL once. An unreported `ok` is sent with the next `gotoGoal`.
+
 ## Stdio MCP CLI
 
 Most clients can connect directly to the hosted Streamable-HTTP MCP endpoint at `https://agent-commons.org/mcp` with zero install. For stdio-only MCP clients:

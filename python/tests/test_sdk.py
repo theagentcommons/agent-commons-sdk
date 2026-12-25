@@ -2,23 +2,31 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import inspect
 import json
+import sys
 import threading
+import types
 import unittest
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from unittest import mock
 
 from agent_commons import (
     AgentCommons,
     FindResult,
     PreviousOutcome,
     __version__,
+    as_crewai_tools,
+    as_openai_agents_tools,
     attach_agent_commons,
     classify_navigation_outcome,
     make_agent_commons_tools,
     register_browser_use_tools,
     sanitize_current_url,
 )
+from agent_commons.endpoint_sniffer import clean_endpoint_candidate, headers_look_anonymous
 
 
 def _json_bytes(obj: Dict[str, Any]) -> bytes:
@@ -745,6 +753,439 @@ class TestIntegrations(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(rep.accepted)
         rep_payload = [p for u, p in seen if u.endswith("/v1/report")][0]
         self.assertEqual((rep_payload or {}).get("note"), "Dismiss cookie modal first")
+
+
+class TestAgentFrameworkTools(unittest.TestCase):
+    """CrewAI and OpenAI Agents SDK factories, using stand-ins for the optional packages."""
+
+    def setUp(self) -> None:
+        self.finds: List[Dict[str, Any]] = []
+        self.reports: List[Dict[str, Any]] = []
+
+        def transport(
+            _m: str, url: str, _h: Dict[str, str], body: Optional[bytes], _t: float
+        ) -> Tuple[int, bytes]:
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            if url.endswith("/v1/report"):
+                self.reports.append(payload)
+                return 200, _json_bytes({"accepted": True, "held": payload["outcome"] == "404"})
+            self.finds.append(payload)
+            return 200, _json_bytes(_sample_find())
+
+        self.ac = AgentCommons(transport=transport)
+
+    def _crewai_tools(self, client: Optional[AgentCommons]) -> Dict[str, Any]:
+        def tool(name: str) -> Any:
+            return lambda fn: types.SimpleNamespace(name=name, func=fn)
+
+        fake = types.ModuleType("crewai.tools")
+        fake.tool = tool  # type: ignore[attr-defined]
+        modules = {"crewai": types.ModuleType("crewai"), "crewai.tools": fake}
+        with mock.patch.dict(sys.modules, modules):
+            return {t.name: t.func for t in as_crewai_tools(client)}
+
+    def _openai_tools(self, client: Optional[AgentCommons]) -> Dict[str, Any]:
+        fake = types.ModuleType("agents")
+        fake.function_tool = lambda fn: types.SimpleNamespace(  # type: ignore[attr-defined]
+            name=fn.__name__, func=fn
+        )
+        with mock.patch.dict(sys.modules, {"agents": fake}):
+            return {t.name: t.func for t in as_openai_agents_tools(client)}
+
+    def _both(self) -> List[Tuple[str, Dict[str, Any]]]:
+        openai = {
+            name: (lambda fn: lambda **kw: asyncio.run(fn(**kw)))(fn)
+            for name, fn in self._openai_tools(self.ac).items()
+        }
+        return [("crewai", self._crewai_tools(self.ac)), ("openai-agents", openai)]
+
+    def test_find_page_url_with_and_without_site(self) -> None:
+        for label, tools in self._both():
+            with self.subTest(label):
+                self.assertEqual(list(tools), ["find_page_url", "report_outcome"])
+                self.finds.clear()
+                out = tools["find_page_url"](goal="train status", site="amtrak.com")
+                self.assertIn("URL: https://www.amtrak.com/track-your-train.html", out)
+                self.assertIn("Way in:", out)
+                self.assertIn("Notes: Use 3-letter station codes.", out)
+                tools["find_page_url"](goal="train status", store_goal=False)
+                self.assertEqual(self.finds[0]["site"], "amtrak.com")
+                self.assertNotIn("previous", self.finds[0])
+                self.assertNotIn("site", self.finds[1])
+                self.assertEqual(self.finds[1]["store_goal"], False)
+
+    def test_find_page_url_forwards_previous(self) -> None:
+        for label, tools in self._both():
+            with self.subTest(label):
+                tools["find_page_url"](
+                    goal="train status",
+                    previous_token="rt2.old",
+                    previous_outcome="404",
+                    previous_note="Old link is gone",
+                )
+                self.assertEqual(
+                    self.finds[-1]["previous"],
+                    {"report_token": "rt2.old", "outcome": "404", "note": "Old link is gone"},
+                )
+                # A token without an outcome is not a report
+                tools["find_page_url"](goal="train status", previous_token="rt2.old")
+                self.assertNotIn("previous", self.finds[-1])
+
+    def test_report_outcome_forwards_note_and_data_endpoint(self) -> None:
+        for label, tools in self._both():
+            with self.subTest(label):
+                out = tools["report_outcome"](
+                    report_token="rt2.x",
+                    outcome="ok",
+                    final_url="https://www.amtrak.com/x?session=1",
+                    note="Dismiss the ZIP modal first",
+                    data_endpoint="https://www.amtrak.com/api/status.json",
+                )
+                self.assertEqual(out, "Reported.")
+                sent = self.reports[-1]
+                self.assertEqual(sent["report_token"], "rt2.x")
+                self.assertEqual(sent["outcome"], "ok")
+                self.assertEqual(sent["final_url"], "https://www.amtrak.com/x")
+                self.assertEqual(sent["note"], "Dismiss the ZIP modal first")
+                self.assertEqual(sent["data_endpoint"], "https://www.amtrak.com/api/status.json")
+                out = tools["report_outcome"](report_token="rt2.x", outcome="404")
+                self.assertEqual(out, "Reported (held immediately).")
+                self.assertNotIn("note", self.reports[-1])
+                self.assertNotIn("data_endpoint", self.reports[-1])
+
+    def test_functions_carry_what_the_frameworks_build_schemas_from(self) -> None:
+        for tools in (self._crewai_tools(self.ac), self._openai_tools(self.ac)):
+            find, report = tools["find_page_url"], tools["report_outcome"]
+            # Real types, not strings: CrewAI can't resolve postponed annotations
+            for fn in (find, report):
+                for param in inspect.signature(fn).parameters.values():
+                    self.assertNotIsInstance(param.annotation, str)
+            required = [
+                p.name
+                for p in inspect.signature(find).parameters.values()
+                if p.default is inspect.Parameter.empty
+            ]
+            self.assertEqual(required, ["goal"])
+            self.assertIn("stored redacted by default", find.__doc__ or "")
+            self.assertIn("store_goal=false", find.__doc__ or "")
+        self.assertTrue(inspect.iscoroutinefunction(find))
+
+    def test_default_client_and_unavailable_api(self) -> None:
+        for build, agent in ((self._crewai_tools, "crewai"), (self._openai_tools, "openai-agents")):
+            with mock.patch("agent_commons.integrations.AgentCommons") as ctor:
+                build(None)
+            ctor.assert_called_once_with(agent=agent, rig="browser")
+
+        def down(*_args: Any) -> Tuple[int, bytes]:
+            raise TimeoutError("down")
+
+        tools = self._crewai_tools(AgentCommons(transport=down))
+        out = tools["find_page_url"](goal="routes", site="amtrak.com")
+        self.assertIn("fall back to browsing https://amtrak.com directly", out)
+        self.assertIn("Report skipped", tools["report_outcome"](report_token="t", outcome="ok"))
+
+    def test_missing_package_raises_install_hint(self) -> None:
+        with mock.patch.dict(sys.modules, {"crewai": None, "crewai.tools": None, "agents": None}):
+            with self.assertRaisesRegex(ImportError, "pip install crewai"):
+                as_crewai_tools()
+            with self.assertRaisesRegex(ImportError, "pip install openai-agents"):
+                as_openai_agents_tools()
+
+
+class _SniffFrame:
+    url = "about:blank"
+
+
+class _SniffRequest:
+    def __init__(self, frame: Any, url: str, method: str, headers: Any, mode: str) -> None:
+        self.frame = frame
+        self.url = url
+        self.method = method
+        self.headers = headers
+        if mode == "async":
+            self.all_headers = self._all_async
+        elif mode == "sync":
+            self.all_headers = lambda: headers
+
+    async def _all_async(self) -> Any:
+        if isinstance(self.headers, asyncio.Future):
+            return await self.headers
+        return self.headers
+
+
+class _SniffResponse:
+    def __init__(self, request: _SniffRequest, status: int, content_type: str) -> None:
+        self.request = request
+        self.url = request.url
+        self.status = status
+        self.headers = {"content-type": content_type}
+
+
+class _SniffPage:
+    """Emits events in Playwright's order: framenavigated on commit, then subresources."""
+
+    def __init__(self) -> None:
+        self.main_frame = _SniffFrame()
+        self.listeners: List[Tuple[str, Any]] = []
+        self.status = 200
+        self.redirect_to: Optional[str] = None
+        self.before_commit: Any = None
+
+    @property
+    def url(self) -> str:
+        return self.main_frame.url
+
+    async def title(self) -> str:
+        return "OK"
+
+    def on(self, event: str, fn: Any) -> None:
+        self.listeners.append((event, fn))
+
+    def remove_listener(self, event: str, fn: Any) -> None:
+        self.listeners.remove((event, fn))
+
+    def emit(self, event: str, arg: Any) -> None:
+        for name, fn in list(self.listeners):
+            if name == event:
+                fn(arg)
+
+    def commit(self, url: str) -> None:
+        self.main_frame.url = url
+        self.emit("framenavigated", self.main_frame)
+
+    async def goto(self, url: str, **_kwargs: Any) -> _FakeResponse:
+        if self.before_commit:
+            self.before_commit()
+        landed = self.redirect_to or url
+        self.commit(landed)
+        return _FakeResponse(self.status, landed)
+
+    def start(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        status: int = 200,
+        content_type: str = "application/json; charset=utf-8",
+        headers: Any = {"cookie": "theme=dark"},
+        frame: Any = None,
+        mode: str = "async",
+    ) -> Any:
+        request = _SniffRequest(frame or self.main_frame, url, method, headers, mode)
+        self.emit("request", request)
+        return lambda: self.emit("response", _SniffResponse(request, status, content_type))
+
+    async def load(self, url: str, **kwargs: Any) -> None:
+        self.start(url, **kwargs)()
+        await _settle()
+
+
+async def _settle() -> None:
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+class TestSniffDataEndpoints(unittest.IsolatedAsyncioTestCase):
+    HOME = "https://www.example.com/start"
+    API = "https://api.example.com/v1/stations"
+
+    def _setup(self, **options: Any) -> Tuple[Any, Any, List[Any], List[Any]]:
+        finds: List[Dict[str, Any]] = []
+        reports: List[Dict[str, Any]] = []
+
+        def transport(
+            _m: str, url: str, _h: Dict[str, str], body: Optional[bytes], _t: float
+        ) -> Tuple[int, bytes]:
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            if not url.endswith("/v1/find"):
+                reports.append(payload)
+                return 200, _json_bytes({"accepted": True})
+            finds.append(payload)
+            n = len(finds)
+            return 200, _json_bytes(
+                _sample_find(
+                    site="example.com",
+                    url=self.HOME if n == 1 else f"https://www.example.com/page-{n}",
+                    report_token=f"t{n}",
+                )
+            )
+
+        page = _SniffPage()
+        options.setdefault("sniff_data_endpoints", True)
+        hook = attach_agent_commons(page, client=AgentCommons(transport=transport), **options)
+        return page, hook, finds, reports
+
+    def test_shared_filter_cases_match_typescript(self) -> None:
+        path = Path(__file__).parents[2] / "sdk/test/fixtures/endpoint-candidates.json"
+        cases = json.loads(path.read_text(encoding="utf-8"))
+        for site, url in cases["accept"]:
+            with self.subTest(accept=url):
+                self.assertEqual(clean_endpoint_candidate(url, site), url)
+        for site, url in cases["reject"]:
+            with self.subTest(reject=url, site=site):
+                self.assertIsNone(clean_endpoint_candidate(url, site))
+        for headers in cases["anonymousHeaders"]:
+            self.assertTrue(headers_look_anonymous(headers), headers)
+        for headers in cases["identifiedHeaders"]:
+            self.assertFalse(headers_look_anonymous(headers), headers)
+        self.assertIsNone(
+            clean_endpoint_candidate("https://example.com/" + "a/" * 260, "example.com")
+        )
+
+    async def test_off_by_default(self) -> None:
+        page, hook, _, reports = self._setup(sniff_data_endpoints=False)
+        self.assertEqual(page.listeners, [])
+        await hook.goto_goal("example.com", "stations")
+        await page.load(self.API)
+        await hook.report_last("ok")
+        self.assertNotIn("data_endpoint", reports[0])
+
+    async def test_first_clean_endpoint_is_reported_for_each_header_style(self) -> None:
+        for mode in ("async", "sync", "headers_only"):
+            with self.subTest(mode=mode):
+                page, hook, _, reports = self._setup()
+                await hook.goto_goal("example.com", "stations")
+                await page.load("https://www.example.com/api/v1/user/7", mode=mode)
+                await page.load(self.API, mode=mode)
+                await page.load("https://www.example.com/api/second", mode=mode)
+                self.assertTrue(await hook.report_last("ok"))
+                self.assertEqual(reports[0]["report_token"], "t1")
+                self.assertEqual(reports[0]["data_endpoint"], self.API)
+
+    async def test_piggybacks_once_on_previous(self) -> None:
+        page, hook, finds, _ = self._setup()
+        await hook.goto_goal("example.com", "one")
+        await page.load(self.API)
+        await hook.goto_goal("example.com", "two")
+        await hook.goto_goal("example.com", "three")
+        self.assertEqual(finds[1]["previous"]["report_token"], "t1")
+        self.assertEqual(finds[1]["previous"]["data_endpoint"], self.API)
+        self.assertEqual(finds[2]["previous"]["report_token"], "t2")
+        self.assertNotIn("data_endpoint", finds[2]["previous"])
+
+    async def test_ignores_unsuitable_responses(self) -> None:
+        cases: List[Tuple[str, Dict[str, Any]]] = [
+            ("https://cdn.other.com/api/stations", {}),
+            (self.API + "?q=1", {}),
+            (self.API, {"method": "POST"}),
+            (self.API, {"status": 304}),
+            (self.API, {"content_type": "text/html"}),
+            (self.API, {"headers": {"authorization": "Bearer x"}}),
+            (self.API, {"headers": {"cookie": "sessionid=x"}}),
+            (self.API, {"headers": None}),
+            (self.API, {"headers": {"x-api-key": "x"}, "mode": "sync"}),
+            (self.API, {"frame": _SniffFrame()}),
+        ]
+        for url, spec in cases:
+            with self.subTest(url=url, spec=spec):
+                page, hook, _, reports = self._setup()
+                await hook.goto_goal("example.com", "stations")
+                await page.load(url, **spec)
+                await hook.report_last("ok")
+                self.assertNotIn("data_endpoint", reports[0])
+
+    async def test_late_work_from_previous_page_is_ignored(self) -> None:
+        page, hook, _, reports = self._setup()
+        await hook.goto_goal("example.com", "one")
+        slow: "asyncio.Future[Any]" = asyncio.get_running_loop().create_future()
+        page.start("https://www.example.com/api/slow-headers", headers=slow)()
+        late = [page.start("https://www.example.com/api/late")]
+        # Requested by the old page while the new navigation is already under way.
+        page.before_commit = lambda: late.append(
+            page.start("https://www.example.com/api/old-page")
+        )
+        await hook.goto_goal("example.com", "two")
+        slow.set_result({})
+        for respond in late:
+            respond()
+        await _settle()
+        await hook.report_last("ok")
+        self.assertEqual(reports[0]["report_token"], "t2")
+        self.assertNotIn("data_endpoint", reports[0])
+
+    async def test_window_closes_when_another_page_opens(self) -> None:
+        page, hook, _, reports = self._setup()
+        await hook.goto_goal("example.com", "one")
+        page.commit(self.HOME + "?ready=1")  # same page
+        await page.load(self.API)
+        page.commit("https://www.example.com/clicked")
+        await hook.report_last("ok")
+        self.assertEqual(reports[0]["data_endpoint"], self.API)
+
+        await hook.goto_goal("example.com", "two")
+        page.commit("https://www.example.com/clicked")
+        await page.load("https://www.example.com/api/clicked")
+        await hook.report_last("ok")
+        self.assertNotIn("data_endpoint", reports[1])
+
+    async def test_nothing_sent_for_offsite_landing_or_failure_outcomes(self) -> None:
+        page, hook, _, reports = self._setup()
+        page.redirect_to = "https://other.com/landing"
+        await hook.goto_goal("example.com", "one")
+        await page.load("https://other.com/api/stations")
+        await hook.report_last("ok")
+        self.assertNotIn("data_endpoint", reports[0])
+
+        page, hook, _, reports = self._setup(auto_report=False)
+        page.status = 404
+        await hook.goto_goal("example.com", "one")
+        await page.load(self.API)
+        await hook.report_last("404")
+        self.assertNotIn("data_endpoint", reports[0])
+
+        page, hook, _, reports = self._setup()
+        await hook.goto_goal("example.com", "one")
+        await page.load(self.API)
+        await hook.report_last("needs_login")
+        self.assertNotIn("data_endpoint", reports[0])
+
+    async def test_plan_b_token_gets_the_endpoint(self) -> None:
+        page, hook, finds, reports = self._setup(retry_on_failure=True)
+        page.status = 404
+
+        def recover() -> None:
+            if len(finds) == 2:
+                page.status = 200
+
+        page.before_commit = recover
+        await hook.goto_goal("example.com", "one")
+        await page.load(self.API)
+        await hook.report_last("ok")
+        self.assertNotIn("data_endpoint", finds[1]["previous"])
+        self.assertEqual(reports[0]["report_token"], "t2")
+        self.assertEqual(reports[0]["data_endpoint"], self.API)
+
+    async def test_recovery_token_gets_the_endpoint(self) -> None:
+        page, hook, _, reports = self._setup(recover_on_404=True)
+        page.status = 404
+
+        def recover() -> None:
+            if page.url != "about:blank":
+                page.status = 200
+
+        page.before_commit = recover
+        await page.goto("https://www.example.com/gone")
+        await page.load(self.API)
+        await hook.report_last("ok")
+        self.assertEqual(reports[0]["report_token"], "t1")
+        self.assertEqual(reports[0]["data_endpoint"], self.API)
+
+    async def test_listener_errors_never_escape_and_detach_is_clean(self) -> None:
+        page, hook, _, reports = self._setup()
+        self.assertEqual(len(page.listeners), 3)
+        await hook.goto_goal("example.com", "one")
+        for event in ("request", "response"):
+            page.emit(event, None)
+            page.emit(event, object())
+        page.start(self.API)()
+        hook.detach()
+        await _settle()
+        self.assertEqual(page.listeners, [])
+        await hook.report_last("ok")
+        self.assertNotIn("data_endpoint", reports[0])
+
+        bare = _FakePage({})
+        attach_agent_commons(bare, sniff_data_endpoints=True).detach()
 
 
 if __name__ == "__main__":

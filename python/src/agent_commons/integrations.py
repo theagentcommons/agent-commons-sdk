@@ -1,8 +1,10 @@
-"""Zero-dependency helper factories for browser-use and LangChain / LangGraph."""
+"""Zero-dependency helper factories for browser-use, LangChain, CrewAI and the OpenAI Agents SDK."""
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Optional, Tuple
+import asyncio
+import functools
+from typing import Any, Callable, List, Optional, Tuple, get_type_hints
 
 from .client import AgentCommons, FindResult, OutcomeKind, PreviousOutcome, ReportResult
 
@@ -206,3 +208,99 @@ def as_langchain_tools(client: Optional[AgentCommons] = None) -> List[Any]:
             ),
         ),
     ]
+
+
+def _make_schema_tools(ac: AgentCommons) -> Tuple[Callable[..., str], Callable[..., str]]:
+    """Build the pair for frameworks that derive a tool schema from the function itself.
+
+    The docstrings are sent to the model, so they are written for it.
+    """
+
+    def find_page_url(
+        goal: str,
+        site: Optional[str] = None,
+        store_goal: Optional[bool] = None,
+        previous_token: Optional[str] = None,
+        previous_outcome: Optional[OutcomeKind] = None,
+        previous_note: Optional[str] = None,
+    ) -> str:
+        """Find the direct URL and access lane ('Way in:') for a goal on a website before browsing.
+
+        If a URL from this tool didn't work, call it again with previous_token and previous_outcome
+        to report that and get a Plan-B URL. Goals are stored redacted by default (never published);
+        pass store_goal=false to opt out.
+
+        Args:
+            goal: What you want to do or find on the site.
+            site: Website domain, e.g. amtrak.com. Omit to discover the official site.
+            store_goal: Set to false to opt out of storing the redacted goal.
+            previous_token: report_token of the earlier URL you are reporting on.
+            previous_outcome: How that earlier URL turned out.
+            previous_note: Optional one-sentence gotcha about it (no URLs, selectors or personal data).
+        """
+        previous = _build_previous(previous_token, previous_outcome, previous_note)
+        hit = ac.try_find_page_url(site, goal, store_goal=store_goal, previous=previous)
+        if hit is None:
+            return (
+                f"Agent Commons unavailable; fall back to browsing {_fallback_site_url(site)} directly."
+            )
+        return format_find_result(hit)
+
+    def report_outcome(
+        report_token: str,
+        outcome: OutcomeKind,
+        final_url: Optional[str] = None,
+        note: Optional[str] = None,
+        data_endpoint: Optional[str] = None,
+    ) -> str:
+        """Report whether a URL from find_page_url worked.
+
+        Args:
+            report_token: The report_token returned by find_page_url.
+            outcome: How the URL turned out.
+            final_url: The URL you ended up on.
+            note: Optional one-sentence gotcha (no URLs, selectors or personal data).
+            data_endpoint: Optional public read-only JSON, OpenAPI or MCP URL you found on the same site.
+        """
+        res = ac.report_outcome(
+            report_token, outcome, final_url=final_url, note=note, data_endpoint=data_endpoint
+        )
+        return _format_report_result(res)
+
+    # This module postpones annotations, and CrewAI can't resolve the resulting strings.
+    for fn in (find_page_url, report_outcome):
+        fn.__annotations__ = get_type_hints(fn)
+    return find_page_url, report_outcome
+
+
+def _to_async(fn: Callable[..., str]) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    async def run(*args: Any, **kwargs: Any) -> str:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+
+    return run
+
+
+def as_crewai_tools(client: Optional[AgentCommons] = None) -> List[Any]:
+    """Return CrewAI tools for ``Agent(tools=...)`` (requires ``crewai`` installed)."""
+    try:
+        from crewai.tools import tool  # type: ignore[import-not-found]
+    except ImportError as err:
+        raise ImportError("Install crewai (`pip install crewai`) to use as_crewai_tools().") from err
+
+    ac = client or AgentCommons(agent="crewai", rig="browser")
+    # CrewAI runs sync tools in a worker thread when the crew itself is async.
+    return [tool(fn.__name__)(fn) for fn in _make_schema_tools(ac)]
+
+
+def as_openai_agents_tools(client: Optional[AgentCommons] = None) -> List[Any]:
+    """Return OpenAI Agents SDK tools for ``Agent(tools=...)`` (requires ``openai-agents`` installed)."""
+    try:
+        from agents import function_tool  # type: ignore[import-not-found]
+    except ImportError as err:
+        raise ImportError(
+            "Install openai-agents (`pip install openai-agents`) to use as_openai_agents_tools()."
+        ) from err
+
+    ac = client or AgentCommons(agent="openai-agents", rig="browser")
+    return [function_tool(_to_async(fn)) for fn in _make_schema_tools(ac)]

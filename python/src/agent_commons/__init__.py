@@ -25,7 +25,9 @@ from .client import (
     sanitize_current_url,
 )
 from .integrations import (
+    as_crewai_tools,
     as_langchain_tools,
+    as_openai_agents_tools,
     format_find_result,
     make_agent_commons_tools,
     register_browser_use_tools,
@@ -49,7 +51,9 @@ __all__ = [
     "PreviousOutcome",
     "ReportResult",
     "SitePreflight",
+    "as_crewai_tools",
     "as_langchain_tools",
+    "as_openai_agents_tools",
     "attach_agent_commons",
     "classify_navigation_outcome",
     "format_find_result",

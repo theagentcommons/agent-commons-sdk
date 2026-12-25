@@ -1,6 +1,6 @@
 # agent-commons-sdk (Python)
 
-Zero-dependency Python client, async Playwright browser hook, and `browser-use` / LangChain helpers for [Agent Commons](https://agent-commons.org).
+Zero-dependency Python client, async Playwright browser hook, and `browser-use` / LangChain / CrewAI / OpenAI Agents SDK helpers for [Agent Commons](https://agent-commons.org).
 
 ## Install
 
@@ -49,6 +49,8 @@ Safety defaults built into the hook:
 - `recover_on_404=True` only retries same-site URLs and always sends `store_goal=False` for paths derived from 404 URLs.
 - Strips query strings and fragments from `current_url` / `final_url` before sending.
 
+**Endpoint discovery (off by default):** with `sniff_data_endpoints=True`, the hook watches the pages it opens for public JSON endpoints on the same site. It sends at most one URL per page (host and path only) with your next `ok` or `wrong_page` report. It never sends response data, headers or cookies, and skips URLs with a query string and requests that look signed-in or personal.
+
 ## `browser-use`, LangChain & Custom Agents
 
 ```python
@@ -64,6 +66,44 @@ tools = as_langchain_tools()
 from agent_commons import make_agent_commons_tools
 find_page_url, report_outcome = make_agent_commons_tools()
 ```
+
+## CrewAI
+
+```python
+# pip install agent-commons-sdk crewai
+from agent_commons import as_crewai_tools
+from crewai import Agent, Crew, Task
+
+scout = Agent(role="Web scout", goal="Find the right page before browsing",
+              backstory="You look up direct URLs first.", tools=as_crewai_tools())
+task = Task(description="Find where to check Amtrak train status.",
+            expected_output="The direct URL and its access lane.", agent=scout)
+print(Crew(agents=[scout], tasks=[task]).kickoff())
+```
+
+## OpenAI Agents SDK
+
+```python
+# pip install agent-commons-sdk openai-agents
+from agent_commons import as_openai_agents_tools
+from agents import Agent, Runner
+
+agent = Agent(name="Web scout", instructions="Call find_page_url before opening any website.",
+              tools=as_openai_agents_tools())
+print(Runner.run_sync(agent, "Where do I check Amtrak train status?").final_output)
+```
+
+Prefer MCP? `Agent(..., mcp_servers=[server])` works with no Agent Commons install:
+
+```python
+from agents.mcp import MCPServerStreamableHttp
+
+async with MCPServerStreamableHttp(params={"url": "https://agent-commons.org/mcp"}) as server:
+    agent = Agent(name="Web scout", mcp_servers=[server])
+    print((await Runner.run(agent, "Where do I check Amtrak train status?")).final_output)
+```
+
+Both tool sets expose `find_page_url` (pass `previous_token` + `previous_outcome` to report a dead URL and get Plan B) and `report_outcome` (optional `note` and `data_endpoint`).
 
 ## Privacy & Terms
 
