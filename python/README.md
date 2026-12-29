@@ -47,7 +47,10 @@ Safety defaults built into the hook:
 - Never opens templated URLs that still contain `{slot}` placeholders (falls back to `fallback_url`, a ready fallback, or the site home page without binding `report_token`).
 - Never reports `None` responses (same-page nav) or `5xx` server errors as failures.
 - `recover_on_404=True` only retries same-site URLs and always sends `store_goal=False` for paths derived from 404 URLs.
-- Strips query strings and fragments from `current_url` / `final_url` before sending.
+- Strips query strings and fragments from `current_url` before sending.
+- `final_url` on reports keeps query parameter names only, with every value replaced by `_` (`?month=_&sort=_`), via `sanitize_report_url`. Credentials and fragments are dropped, and names that look like an email, number, ID or token are dropped too.
+- A page that loads but has a "page not found" title, or a deep link that lands on the home page, is not treated as `ok`: `outcome` is `None`, `suspect` says why (`soft_404` / `root_redirect`), and nothing is reported until you call `report_last(...)`.
+- When the lookup had no matching page (`find.match_quality` is `home_fallback` or `search_fallback`), the hook does not send `ok` for you (`suspect` is `fallback_match`).
 
 **Endpoint discovery (off by default):** with `sniff_data_endpoints=True`, the hook watches the pages it opens for public JSON endpoints on the same site. It sends at most one URL per page (host and path only) with your next `ok` or `wrong_page` report. It never sends response data, headers or cookies, and skips URLs with a query string and requests that look signed-in or personal.
 

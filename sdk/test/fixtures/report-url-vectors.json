@@ -1,0 +1,275 @@
+{
+  "_comment": "Shared by sdk/test/client.test.ts and python/tests/test_sdk.py: sanitizeReportUrl / sanitize_report_url must return exactly `expected` (null = rejected).",
+  "vectors": [
+    {
+      "note": "keeps names, redacts values, sorts",
+      "input": "https://www.example.com/calendar?sort=price&month=2026-01",
+      "expected": "https://www.example.com/calendar?month=_&sort=_"
+    },
+    {
+      "note": "no query",
+      "input": "https://www.example.com/tickets/train-status.html",
+      "expected": "https://www.example.com/tickets/train-status.html"
+    },
+    {
+      "note": "empty path becomes /",
+      "input": "https://example.com",
+      "expected": "https://example.com/"
+    },
+    {
+      "note": "empty path with query",
+      "input": "https://example.com?q=shoes",
+      "expected": "https://example.com/?q=_"
+    },
+    {
+      "note": "repeated params collapse to one",
+      "input": "https://example.com/s?tag=a&tag=b&tag=c",
+      "expected": "https://example.com/s?tag=_"
+    },
+    {
+      "note": "[] params keep the brackets, raw or encoded",
+      "input": "https://example.com/s?tags[]=a&tags%5B%5D=b&ids%5b%5d=c",
+      "expected": "https://example.com/s?ids[]=_&tags[]=_"
+    },
+    {
+      "note": "params with no value or empty value",
+      "input": "https://example.com/s?flag&debug=&x=1",
+      "expected": "https://example.com/s?debug=_&flag=_&x=_"
+    },
+    {
+      "note": "empty names and stray separators are dropped",
+      "input": "https://example.com/s?&&=1&=&a=1&",
+      "expected": "https://example.com/s?a=_"
+    },
+    {
+      "note": "fragment dropped",
+      "input": "https://example.com/a?b=1#section-2",
+      "expected": "https://example.com/a?b=_"
+    },
+    {
+      "note": "fragment containing a query is not parsed",
+      "input": "https://example.com/a#/route?token=abc",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "userinfo dropped",
+      "input": "https://user:p%40ss@example.com/a?b=1",
+      "expected": "https://example.com/a?b=_"
+    },
+    {
+      "note": "userinfo containing @ dropped",
+      "input": "https://a@b@example.com/a",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "host and scheme lowercased, path case kept",
+      "input": "HTTPS://WWW.Example.COM/Path/To?Sort=1",
+      "expected": "https://www.example.com/Path/To?Sort=_"
+    },
+    {
+      "note": "default https port dropped",
+      "input": "https://example.com:443/a",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "default http port dropped",
+      "input": "http://example.com:80/a",
+      "expected": "http://example.com/a"
+    },
+    {
+      "note": "other port kept",
+      "input": "https://example.com:8443/a?b=1",
+      "expected": "https://example.com:8443/a?b=_"
+    },
+    {
+      "note": "leading zeros in port normalised",
+      "input": "http://example.com:08080/a",
+      "expected": "http://example.com:8080/a"
+    },
+    {
+      "note": "empty port",
+      "input": "https://example.com:/a",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "port out of range",
+      "input": "https://example.com:70000/a",
+      "expected": null
+    },
+    {
+      "note": "path sent as given, percent-encoding untouched",
+      "input": "https://example.com/a%20b/c%2Fd/../e?x=1",
+      "expected": "https://example.com/a%20b/c%2Fd/../e?x=_"
+    },
+    {
+      "note": "email as a parameter name is dropped",
+      "input": "https://example.com/a?jane@example.com=1&ok=1",
+      "expected": "https://example.com/a?ok=_"
+    },
+    {
+      "note": "percent-encoded email as a name is dropped",
+      "input": "https://example.com/a?jane%40example.com=1&ok=1",
+      "expected": "https://example.com/a?ok=_"
+    },
+    {
+      "note": "phone number as a name is dropped",
+      "input": "https://example.com/a?+14155550123=1&4155550123=1&tel4155550123=1",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "hex token as a name is dropped",
+      "input": "https://example.com/a?deadbeefcafebabefeedface=1&ok=1",
+      "expected": "https://example.com/a?ok=_"
+    },
+    {
+      "note": "uuid as a name is dropped",
+      "input": "https://example.com/a?abcdefab-abcd-abcd-abcd-abcdefabcdef=1",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "jwt as a name is dropped (too long)",
+      "input": "https://example.com/a?eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc=1",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "mixed-case random token as a name is dropped",
+      "input": "https://example.com/a?aBcDeFgHiJkLmNoP=1&QwErTyUiOpAsDfGh=2",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "long lowercase random token as a name is dropped",
+      "input": "https://example.com/a?qwhdkjzxmvbnpoiulk=1",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "names with four or more digits are dropped",
+      "input": "https://example.com/a?order98431=1&item_2026_12=1&page2=1",
+      "expected": "https://example.com/a?page2=_"
+    },
+    {
+      "note": "names starting with a digit, underscore or dash are dropped",
+      "input": "https://example.com/a?1st=1&_ga=1&-x=1&x=1",
+      "expected": "https://example.com/a?x=_"
+    },
+    {
+      "note": "names longer than 31 characters are dropped",
+      "input": "https://example.com/a?this_is_a_very_long_parameter_name=1",
+      "expected": "https://example.com/a"
+    },
+    {
+      "note": "names with spaces or plus are dropped",
+      "input": "https://example.com/a?first+name=1&last%20name=2&q=3",
+      "expected": "https://example.com/a?q=_"
+    },
+    {
+      "note": "non-ASCII names are dropped",
+      "input": "https://example.com/a?caf%C3%A9=1&q=2",
+      "expected": "https://example.com/a?q=_"
+    },
+    {
+      "note": "malformed percent-encoding in a name is dropped",
+      "input": "https://example.com/a?%zz=1&%ff=2&%=3&q=4",
+      "expected": "https://example.com/a?q=_"
+    },
+    {
+      "note": "nested bracket names are dropped",
+      "input": "https://example.com/a?filter[color]=red&user[email]=a&q=1",
+      "expected": "https://example.com/a?q=_"
+    },
+    {
+      "note": "ordinary camelCase, dotted and dashed names are kept",
+      "input": "https://example.com/a?departureStationCode=NYP&sort_by=x&filter.v2=y&check-in=z",
+      "expected": "https://example.com/a?check-in=_&departureStationCode=_&filter.v2=_&sort_by=_"
+    },
+    {
+      "note": "sensitive-sounding names keep the name only, never the value",
+      "input": "https://example.com/a?token=SECRET123&email=jane@example.com",
+      "expected": "https://example.com/a?email=_&token=_"
+    },
+    {
+      "note": "values are never sent, even URL or secret values",
+      "input": "https://example.com/a?next=https://evil.example/x?y=1&q=a%26b",
+      "expected": "https://example.com/a?next=_&q=_"
+    },
+    {
+      "note": "semicolons are not separators",
+      "input": "https://example.com/a?a=1;b=2",
+      "expected": "https://example.com/a?a=_"
+    },
+    {
+      "note": "at most 12 names, lowest sorted first",
+      "input": "https://example.com/a?n=1&m=1&l=1&k=1&j=1&i=1&h=1&g=1&f=1&e=1&d=1&c=1&b=1&a=1",
+      "expected": "https://example.com/a?a=_&b=_&c=_&d=_&e=_&f=_&g=_&h=_&i=_&j=_&k=_&l=_"
+    },
+    {
+      "note": "surrounding ASCII whitespace trimmed",
+      "input": "  https://example.com/a?b=1\n",
+      "expected": "https://example.com/a?b=_"
+    },
+    {
+      "note": "whitespace inside is rejected",
+      "input": "https://example.com/a b?c=1",
+      "expected": null
+    },
+    {
+      "note": "control characters are rejected",
+      "input": "https://example.com/a\u0007?c=1",
+      "expected": null
+    },
+    {
+      "note": "backslashes are rejected",
+      "input": "https://example.com\\@evil.example/a",
+      "expected": null
+    },
+    {
+      "note": "non-http scheme",
+      "input": "javascript:alert(1)",
+      "expected": null
+    },
+    {
+      "note": "ftp scheme",
+      "input": "ftp://example.com/a",
+      "expected": null
+    },
+    {
+      "note": "relative URL",
+      "input": "/a/b?c=1",
+      "expected": null
+    },
+    {
+      "note": "missing host",
+      "input": "https:///a",
+      "expected": null
+    },
+    {
+      "note": "non-ASCII host",
+      "input": "https://ex\u00e4mple.com/a",
+      "expected": null
+    },
+    {
+      "note": "IPv6 literal host",
+      "input": "http://[::1]:8080/a",
+      "expected": null
+    },
+    {
+      "note": "host with invalid characters",
+      "input": "https://exa$mple.com/a",
+      "expected": null
+    },
+    {
+      "note": "empty string",
+      "input": "",
+      "expected": null
+    },
+    {
+      "note": "not a URL",
+      "input": "not a url",
+      "expected": null
+    },
+    {
+      "note": "longer than 2048 characters",
+      "input": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": null
+    }
+  ]
+}

@@ -7,6 +7,7 @@ from .browser_hook import (
     PlaywrightResponseLike,
     attach_agent_commons,
     classify_navigation_outcome,
+    navigation_suspect,
 )
 from .client import (
     AgentCommons,
@@ -23,8 +24,10 @@ from .client import (
     SitePreflight,
     __version__,
     sanitize_current_url,
+    sanitize_report_url,
 )
 from .integrations import (
+    AGENT_COMMONS_SYSTEM_PROMPT,
     as_crewai_tools,
     as_langchain_tools,
     as_openai_agents_tools,
@@ -35,6 +38,7 @@ from .integrations import (
 
 __all__ = [
     "__version__",
+    "AGENT_COMMONS_SYSTEM_PROMPT",
     "AgentCommons",
     "AgentCommonsBrowserHook",
     "BatchFindItem",
@@ -58,6 +62,8 @@ __all__ = [
     "classify_navigation_outcome",
     "format_find_result",
     "make_agent_commons_tools",
+    "navigation_suspect",
     "register_browser_use_tools",
     "sanitize_current_url",
+    "sanitize_report_url",
 ]

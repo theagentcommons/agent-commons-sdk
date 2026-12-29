@@ -1,5 +1,17 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { AgentCommons } from "../src/index.js";
+import { AgentCommons, sanitizeReportUrl } from "../src/index.js";
+
+interface ReportUrlVector {
+  note: string;
+  input: string;
+  expected: string | null;
+}
+const REPORT_URL_VECTORS = (
+  JSON.parse(
+    readFileSync(new URL("./fixtures/report-url-vectors.json", import.meta.url), "utf8"),
+  ) as { vectors: ReportUrlVector[] }
+).vectors;
 
 describe("@theagentcommons/sdk", () => {
   it("sends store_goal: true by default, allows opt-out, and strips query/hash from current_url", async () => {
@@ -45,9 +57,67 @@ describe("@theagentcommons/sdk", () => {
       },
     });
     expect(sent[1]?.store_goal).toBe(false);
+    // final_url keeps the parameter name for the route learner, never the value.
     expect((sent[1]?.previous as Record<string, unknown>)?.final_url).toBe(
-      "https://www.amtrak.com/tickets",
+      "https://www.amtrak.com/tickets?auth=_",
     );
+    expect(JSON.stringify(sent[1])).not.toContain("123");
+  });
+
+  it("sanitizeReportUrl matches every shared test vector (same file as the Python SDK)", () => {
+    expect(REPORT_URL_VECTORS.length).toBeGreaterThan(40);
+    for (const v of REPORT_URL_VECTORS) {
+      expect(sanitizeReportUrl(v.input) ?? null, v.note).toBe(v.expected);
+    }
+    expect(sanitizeReportUrl(undefined)).toBeUndefined();
+    expect(sanitizeReportUrl(null)).toBeUndefined();
+    expect(sanitizeReportUrl(42 as unknown as string)).toBeUndefined();
+  });
+
+  it("sanitizeReportUrl output never contains a query value, credentials or a fragment", () => {
+    for (const v of REPORT_URL_VECTORS) {
+      const out = sanitizeReportUrl(v.input);
+      if (out === undefined) continue;
+      // Running it again changes nothing, and every parameter is exactly `name=_`.
+      expect(sanitizeReportUrl(out), v.note).toBe(out);
+      expect(out, v.note).not.toMatch(/[@#\s]/);
+      const query = out.split("?")[1];
+      for (const pair of query ? query.split("&") : []) {
+        expect(pair, v.note).toMatch(/^[A-Za-z][A-Za-z0-9_.-]{0,30}(?:\[\])?=_$/);
+      }
+    }
+  });
+
+  it("sends sanitized final_url on reports and piggybacked previous outcomes, and omits an unusable one", async () => {
+    const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const client = new AgentCommons({
+      fetch: async (url, init) => {
+        sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return new Response(JSON.stringify({ accepted: true, results: [] }), { status: 200 });
+      },
+    });
+    const dirty =
+      "https://jane:pw@www.amtrak.com/schedules?month=2026-01&sort=price&jane%40example.com=1&sid=9f8e7d6c5b4a39281706f5e4d3c2b1a0#top";
+    const clean = "https://www.amtrak.com/schedules?month=_&sid=_&sort=_";
+
+    await client.reportOutcome({ reportToken: "rt2.a", outcome: "ok", finalUrl: dirty });
+    await client.findBatch([
+      {
+        site: "amtrak.com",
+        goal: "schedules",
+        previous: { report_token: "rt2.b", outcome: "ok", final_url: dirty },
+      },
+    ]);
+    await client.reportOutcome({ reportToken: "rt2.c", outcome: "ok", finalUrl: "not a url" });
+
+    expect(sent[0]?.body.final_url).toBe(clean);
+    const batch = sent[1]?.body.queries as Array<{ previous: Record<string, unknown> }>;
+    expect(batch[0]?.previous.final_url).toBe(clean);
+    expect(sent[2]?.body).not.toHaveProperty("final_url");
+    const wire = JSON.stringify(sent);
+    for (const leaked of ["2026-01", "price", "jane", "9f8e7d6c", "pw@", "top"]) {
+      expect(wire).not.toContain(leaked);
+    }
   });
 
   it("fails open on tryFindPageUrl and reportOutcome when network fails", async () => {
@@ -83,8 +153,9 @@ describe("@theagentcommons/sdk", () => {
     });
     expect(rep).toEqual({ accepted: false, reason: "HTTP 502" });
     expect(sentReportBody).toMatchObject({
-      final_url: "https://www.amtrak.com/tickets/train-status.html",
+      final_url: "https://www.amtrak.com/tickets/train-status.html?token=_",
     });
+    expect(JSON.stringify(sentReportBody)).not.toContain("abc");
 
     const md = await client.getSiteSummary("https://www.amtrak.com/stations");
     expect(md).toContain("# amtrak.com");

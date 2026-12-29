@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,6 +64,92 @@ def sanitize_current_url(raw: Optional[str]) -> Optional[str]:
         return None
 
 
+_REPORT_URL_MAX_LENGTH = 2048
+_REPORT_URL_MAX_PARAMS = 12
+_REPORT_URL_RE = re.compile(r"(https?)://([^/?#]*)([^?#]*)(?:\?([^#]*))?", re.IGNORECASE)
+_REPORT_HOST_RE = re.compile(
+    r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?::([0-9]{0,5}))?"
+)
+_REPORT_PARAM_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,30}(?:\[\])?")
+_REPORT_REJECT_CHARS_RE = re.compile(r"[\x00-\x20\x7f\\]")
+
+
+def _is_safe_report_param_name(name: str) -> bool:
+    """True when a query parameter name is short, plain ASCII and word-like.
+
+    Emails, phone numbers, IDs and tokens used as a name fail one of these checks and are dropped.
+    """
+    if not _REPORT_PARAM_NAME_RE.fullmatch(name):
+        return False
+    bare = name[:-2] if name.endswith("[]") else name
+    if len(re.sub(r"[^0-9]", "", bare)) >= 4:
+        return False
+    if re.fullmatch(r"[A-Fa-f0-9]{16,}", re.sub(r"[_.-]", "", bare)):
+        return False
+    words = re.split(r"[_.-]", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", bare))
+    if any(len(word) > 16 for word in words):
+        return False
+    upper = len(re.sub(r"[^A-Z]", "", bare))
+    lower = len(re.sub(r"[^a-z]", "", bare))
+    if len(bare) >= 12 and lower > 0 and upper * 3 > upper + lower:
+        return False
+    return True
+
+
+def sanitize_report_url(raw: Optional[str]) -> Optional[str]:
+    """Clean a URL for an outcome report (``final_url``).
+
+    Keeps scheme, host, port and path, and keeps query parameter NAMES with every value
+    replaced by ``_`` (``?month=_&sort=_``), so the service can learn which parameters a page
+    takes without ever receiving a value.
+
+    - Values are never sent. Names are de-duplicated, sorted, and capped at 12.
+    - A name is kept only if it is short, ASCII and word-like (``month``, ``sort_by``,
+      ``tags[]``); anything shaped like an email, number, ID or token is dropped.
+    - Credentials (``user:pass@``) and the ``#fragment`` are dropped. The path is sent as given.
+    - Returns ``None`` for anything that is not a plain http(s) URL with an ASCII host name.
+
+    The TypeScript SDK's ``sanitizeReportUrl`` returns the same string for the same input.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip(" \t\r\n")
+    if not text or len(text) > _REPORT_URL_MAX_LENGTH:
+        return None
+    if _REPORT_REJECT_CHARS_RE.search(text):
+        return None
+    parts = _REPORT_URL_RE.match(text)
+    if not parts:
+        return None
+    scheme = parts.group(1).lower()
+    authority = parts.group(2) or ""
+    host_match = _REPORT_HOST_RE.fullmatch(authority[authority.rfind("@") + 1 :])
+    if not host_match:
+        return None
+    port = ""
+    if host_match.group(2):
+        port_number = int(host_match.group(2))
+        if port_number > 65535:
+            return None
+        if port_number != (443 if scheme == "https" else 80):
+            port = f":{port_number}"
+
+    names = set()
+    for pair in (parts.group(4) or "").split("&"):
+        raw_name = pair.split("=", 1)[0]
+        if not raw_name:
+            continue
+        try:
+            name = urllib.parse.unquote_plus(raw_name, errors="strict")
+        except Exception:
+            continue
+        if _is_safe_report_param_name(name):
+            names.add(name)
+    kept = sorted(names)[:_REPORT_URL_MAX_PARAMS]
+    query = "?" + "&".join(f"{name}=_" for name in kept) if kept else ""
+    return f"{scheme}://{host_match.group(1).lower()}{port}{parts.group(3) or '/'}{query}"
+
+
 @dataclass(frozen=True)
 class FallbackPage:
     url: str
@@ -82,6 +169,12 @@ class FindResult:
     report_url: str = ""
     cached: bool = False
     took_ms: int = 0
+    # "exact" | "hub" | "search_fallback" | "home_fallback" | "unmapped"; None on servers that
+    # predate the field. The two fallback values mean no page matching the goal was found.
+    match_quality: Optional[str] = None
+    access: Optional[Dict[str, Any]] = None
+    health: Optional[Dict[str, Any]] = None
+    template_url: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "FindResult":
@@ -103,6 +196,14 @@ class FindResult:
             report_url=_as_str(data.get("report_url")),
             cached=bool(data.get("cached", False)),
             took_ms=_as_int(data.get("took_ms")),
+            match_quality=(
+                data.get("match_quality") if isinstance(data.get("match_quality"), str) else None
+            ),
+            access=data.get("access") if isinstance(data.get("access"), dict) else None,
+            health=data.get("health") if isinstance(data.get("health"), dict) else None,
+            template_url=(
+                data.get("template_url") if isinstance(data.get("template_url"), str) else None
+            ),
         )
 
 
@@ -292,7 +393,7 @@ class PreviousOutcome:
             "report_token": self.report_token,
             "outcome": self.outcome,
         }
-        clean_url = sanitize_current_url(self.final_url)
+        clean_url = sanitize_report_url(self.final_url)
         if clean_url:
             payload["final_url"] = clean_url
         if self.note and self.note.strip():
@@ -463,7 +564,12 @@ class AgentCommons:
                 previous=prev,
             )
             if prev is None and isinstance(prev_raw, dict):
-                item["previous"] = prev_raw
+                prev_item = dict(prev_raw)
+                if "final_url" in prev_item:
+                    clean_prev_url = sanitize_report_url(prev_item.pop("final_url"))
+                    if clean_prev_url:
+                        prev_item["final_url"] = clean_prev_url
+                item["previous"] = prev_item
             built.append(item)
         status, raw = self._transport(
             "POST",
@@ -556,7 +662,7 @@ class AgentCommons:
         resolved_rig = rig if rig is not None else self.default_rig
         if resolved_rig:
             payload["rig"] = resolved_rig
-        clean_final = sanitize_current_url(final_url)
+        clean_final = sanitize_report_url(final_url)
         if clean_final:
             payload["final_url"] = clean_final
         if note and note.strip():

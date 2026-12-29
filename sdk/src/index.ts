@@ -4,7 +4,7 @@
 
 export type OutcomeKind = "ok" | "404" | "blocked" | "wrong_page" | "needs_login";
 
-/** Strip query string and hash from a URL so tokens or PII are never sent in current_url. */
+/** Strip query string and hash from `current_url` so tokens or PII are never sent. */
 export function sanitizeCurrentUrl(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   try {
@@ -15,6 +15,82 @@ export function sanitizeCurrentUrl(raw: string | undefined): string | undefined 
     return undefined;
   }
 }
+
+const REPORT_URL_MAX_LENGTH = 2048;
+const REPORT_URL_MAX_PARAMS = 12;
+const REPORT_URL_RE = /^(https?):\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?/i;
+const REPORT_HOST_RE = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?::([0-9]{0,5}))?$/;
+const REPORT_PARAM_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,30}(?:\[\])?$/;
+
+/**
+ * True when a query parameter name is short, plain ASCII and word-like. Emails, phone numbers,
+ * IDs and tokens used as a name fail one of these checks and are dropped.
+ */
+function isSafeReportParamName(name: string): boolean {
+  if (!REPORT_PARAM_NAME_RE.test(name)) return false;
+  const bare = name.endsWith("[]") ? name.slice(0, -2) : name;
+  if (bare.replace(/[^0-9]/g, "").length >= 4) return false;
+  if (/^[A-Fa-f0-9]{16,}$/.test(bare.replace(/[_.-]/g, ""))) return false;
+  const words = bare.replace(/([a-z0-9])([A-Z])/g, "$1_$2").split(/[_.-]/);
+  if (words.some((word) => word.length > 16)) return false;
+  const upper = bare.replace(/[^A-Z]/g, "").length;
+  const lower = bare.replace(/[^a-z]/g, "").length;
+  if (bare.length >= 12 && lower > 0 && upper * 3 > upper + lower) return false;
+  return true;
+}
+
+/**
+ * Clean a URL for an outcome report (`final_url`). Keeps scheme, host, port and path, and keeps
+ * query parameter NAMES with every value replaced by `_` (`?month=_&sort=_`), so the service can
+ * learn which parameters a page takes without ever receiving a value.
+ *
+ * - Values are never sent. Names are de-duplicated, sorted, and capped at 12.
+ * - A name is kept only if it is short, ASCII and word-like (`month`, `sort_by`, `tags[]`);
+ *   anything shaped like an email, number, ID or token is dropped.
+ * - Credentials (`user:pass@`) and the `#fragment` are dropped. The path is sent as given.
+ * - Returns `undefined` for anything that is not a plain http(s) URL with an ASCII host name.
+ *
+ * The Python SDK's `sanitize_report_url` returns the same string for the same input.
+ */
+export function sanitizeReportUrl(raw: string | undefined | null): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const text = raw.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+  if (!text || text.length > REPORT_URL_MAX_LENGTH) return undefined;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is being rejected.
+  if (/[\u0000-\u0020\u007f\\]/.test(text)) return undefined;
+  const parts = REPORT_URL_RE.exec(text);
+  if (!parts) return undefined;
+  const scheme = (parts[1] ?? "").toLowerCase();
+  const authority = parts[2] ?? "";
+  const hostMatch = REPORT_HOST_RE.exec(authority.slice(authority.lastIndexOf("@") + 1));
+  if (!hostMatch) return undefined;
+  let port = "";
+  if (hostMatch[2]) {
+    const portNumber = Number(hostMatch[2]);
+    if (portNumber > 65535) return undefined;
+    if (portNumber !== (scheme === "https" ? 443 : 80)) port = `:${portNumber}`;
+  }
+
+  const names = new Set<string>();
+  for (const pair of (parts[4] ?? "").split("&")) {
+    const eq = pair.indexOf("=");
+    const rawName = eq === -1 ? pair : pair.slice(0, eq);
+    if (!rawName) continue;
+    let name: string;
+    try {
+      name = decodeURIComponent(rawName.replace(/\+/g, " "));
+    } catch {
+      continue;
+    }
+    if (isSafeReportParamName(name)) names.add(name);
+  }
+  const kept = [...names].sort().slice(0, REPORT_URL_MAX_PARAMS);
+  const query = kept.length > 0 ? `?${kept.map((name) => `${name}=_`).join("&")}` : "";
+  return `${scheme}://${(hostMatch[1] ?? "").toLowerCase()}${port}${parts[3] || "/"}${query}`;
+}
+
+/** How closely the returned URL matches the goal. Absent on servers that predate the field. */
+export type MatchQuality = "exact" | "hub" | "search_fallback" | "home_fallback" | "unmapped";
 
 export interface FindOptions {
   /** Target website domain or URL (e.g. "amtrak.com"). Omit or pass "auto" to auto-discover the official site. */
@@ -91,6 +167,24 @@ export interface BatchFindResult {
   took_ms: number;
 }
 
+export interface FindAccess {
+  lane: string;
+  recommended_action: string;
+  bot_manager: string | null;
+  requires_auth: boolean;
+  observed_at: string | null;
+  mcp_url: string | null;
+  openapi_url: string | null;
+  llms_txt: boolean;
+  data_endpoints: DataEndpoint[];
+}
+
+export interface FindHealth {
+  ok_count: number;
+  fail_count: number;
+  verified_at: string | null;
+}
+
 export interface FindResult {
   site: string;
   mapped: boolean;
@@ -103,6 +197,14 @@ export interface FindResult {
   report_url: string;
   cached: boolean;
   took_ms: number;
+  /** `home_fallback` and `search_fallback` mean no page matching the goal was found. */
+  match_quality?: MatchQuality;
+  /** Structured access/lane/shortcut details alongside prose `way_in`. */
+  access?: FindAccess;
+  /** Observed reliability counters and last worker verification timestamp. */
+  health?: FindHealth;
+  /** Raw `{slot}` template URL when `url` walked up to a slot-free parent page. */
+  template_url?: string | null;
 }
 
 export interface ReportResult {
@@ -221,7 +323,7 @@ export class AgentCommons {
       previous: opts.previous
         ? {
             ...opts.previous,
-            final_url: sanitizeCurrentUrl(opts.previous.final_url),
+            final_url: sanitizeReportUrl(opts.previous.final_url),
           }
         : undefined,
     };
@@ -303,7 +405,7 @@ export class AgentCommons {
           report_token: input.reportToken,
           outcome: input.outcome,
           rig: input.rig ?? this.defaultRig,
-          final_url: sanitizeCurrentUrl(input.finalUrl),
+          final_url: sanitizeReportUrl(input.finalUrl),
           note: input.note?.trim() || undefined,
           data_endpoint: input.dataEndpoint?.trim() || undefined,
         }),
@@ -367,6 +469,8 @@ export {
   type BrowserHookOptions,
   classifyNavigationOutcome,
   type NavigateGoalResult,
+  type NavigationSuspect,
+  navigationSuspect,
   type PlaywrightPageLike,
   type PlaywrightResponseLike,
 } from "./browser-hook.js";

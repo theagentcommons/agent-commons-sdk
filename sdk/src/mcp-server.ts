@@ -102,6 +102,12 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
           .optional()
           .describe("Optional piggyback outcome report for a previous find_page_url call"),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async (args) => {
       try {
@@ -118,6 +124,7 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
           `URL: ${r.url}${r.ready ? "" : " (fill remaining {slots})"}`,
           `Way in: ${r.way_in}`,
         ];
+        if (r.template_url) lines.push(`Template: ${r.template_url}`);
         if (r.notes) lines.push(`Notes: ${r.notes}`);
         if (r.fallbacks.length > 0) {
           lines.push("Fallbacks:");

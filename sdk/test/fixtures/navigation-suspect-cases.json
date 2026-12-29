@@ -1,0 +1,357 @@
+{
+  "_comment": "Shared by sdk/test/browser-hook.test.ts and python/tests/test_sdk.py: navigationSuspect / navigation_suspect must return exactly `expected`.",
+  "cases": [
+    {
+      "note": "plain page",
+      "title": "Widget | Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "bare 404 title",
+      "title": "404",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "404 with separator",
+      "title": "404 - Example Store",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "404 not found",
+      "title": "404 Not Found",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "error 404",
+      "title": "Error 404 | Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "page not found",
+      "title": "Page Not Found - Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "page not found mid-title",
+      "title": "Example | Page not found",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "not found alone",
+      "title": "Not Found",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "curly apostrophe",
+      "title": "Sorry, this page can\u2019t be found",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "page does not exist",
+      "title": "This page does not exist",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "non-breaking space",
+      "title": "404\u00a0\u2013 Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "upper case",
+      "title": "PAGE NOT FOUND",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "german",
+      "title": "Seite nicht gefunden | Beispiel",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "french",
+      "title": "Page non trouv\u00e9e - Exemple",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "french introuvable",
+      "title": "Page introuvable",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "spanish",
+      "title": "P\u00e1gina no encontrada",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "portuguese",
+      "title": "P\u00e1gina n\u00e3o encontrada | Exemplo",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "italian",
+      "title": "Pagina non trovata",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "dutch",
+      "title": "Pagina niet gevonden",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": "soft_404"
+    },
+    {
+      "note": "brand starting with 404 is not a soft 404",
+      "title": "404 Media",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "404 inside a title is not a soft 404",
+      "title": "Room 404 availability",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "number containing 404",
+      "title": "Flight 4040 status",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "search with no results is not a soft 404",
+      "title": "No results found for widget",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "item not found in stock wording",
+      "title": "Lost and not found items",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "article about not found, title does not lead with it",
+      "title": "How to fix a 404 Not Found error",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "docs page about 404 when the goal asks for it",
+      "title": "404 Not Found - HTTP | Docs",
+      "goal": "what does HTTP 404 mean",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "goal about status codes",
+      "title": "404 Not Found",
+      "goal": "list of http status codes",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "empty title",
+      "title": "",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget",
+      "expected": null
+    },
+    {
+      "note": "deep link lands on home",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/",
+      "expected": "root_redirect"
+    },
+    {
+      "note": "deep link lands on home without slash",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com",
+      "expected": "root_redirect"
+    },
+    {
+      "note": "deep link lands on apex home",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://example.com/",
+      "expected": "root_redirect"
+    },
+    {
+      "note": "deep link lands on home with a query",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/?ref=missing",
+      "expected": "root_redirect"
+    },
+    {
+      "note": "deep link lands on locale home",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/en/products/widget",
+      "finalUrl": "https://www.example.com/en/",
+      "expected": "root_redirect"
+    },
+    {
+      "note": "deep link lands on regional locale home",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/pt-BR",
+      "expected": "root_redirect"
+    },
+    {
+      "note": "hash-routed app keeps the route in the fragment",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/#/products/widget",
+      "expected": null
+    },
+    {
+      "note": "hashbang route",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/#!/products/widget",
+      "expected": null
+    },
+    {
+      "note": "plain fragment on home is still home",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/#top",
+      "expected": "root_redirect"
+    },
+    {
+      "note": "home requested, home reached",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/",
+      "finalUrl": "https://www.example.com/",
+      "expected": null
+    },
+    {
+      "note": "bare host requested",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com",
+      "finalUrl": "https://www.example.com/",
+      "expected": null
+    },
+    {
+      "note": "locale home requested, home reached",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/en",
+      "finalUrl": "https://www.example.com/",
+      "expected": null
+    },
+    {
+      "note": "deep link redirects to another deep page",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products",
+      "expected": null
+    },
+    {
+      "note": "trailing slash added",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/products/widget/",
+      "expected": null
+    },
+    {
+      "note": "no requested url given",
+      "title": "Example",
+      "goal": "",
+      "requestedUrl": null,
+      "finalUrl": "https://www.example.com/",
+      "expected": null
+    },
+    {
+      "note": "soft 404 wins over redirect",
+      "title": "Page not found",
+      "goal": "",
+      "requestedUrl": "https://www.example.com/products/widget",
+      "finalUrl": "https://www.example.com/",
+      "expected": "soft_404"
+    }
+  ]
+}

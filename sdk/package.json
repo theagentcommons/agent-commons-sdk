@@ -35,7 +35,8 @@
     }
   },
   "bin": {
-    "agent-commons-mcp": "dist/mcp-cli.js"
+    "agent-commons-mcp": "dist/mcp-cli.js",
+    "sdk": "dist/init-cli.js"
   },
   "files": [
     "dist",

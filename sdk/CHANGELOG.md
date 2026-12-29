@@ -12,8 +12,15 @@ All notable changes to `@theagentcommons/sdk`.
 - `AgentCommonsError`, thrown by `findPageUrl`, `findBatch` and `discover` on HTTP errors, with `status`, `code`, `reason`, `retryable` and `retryAfter`. It extends `Error` and keeps the same message.
 - `reportOutcome` accepts `dataEndpoint`, `previous` accepts `data_endpoint`, and the hook's `reportLast` accepts a note.
 - MCP CLI: both tools accept `data_endpoint`, and `AGENT_COMMONS_TIMEOUT_MS` sets the request timeout.
+- `sanitizeReportUrl`, used for every `final_url` the SDK sends. It keeps query parameter names with values replaced by `_` (`?month=_&sort=_`) and drops credentials, fragments, and names that look like an email, number, ID or token.
+- `navigationSuspect`, and a `suspect` field on `gotoGoal` results (`soft_404`, `root_redirect`, `fallback_match` or `null`).
+- `FindResult.match_quality` (optional): `exact`, `hub`, `search_fallback`, `home_fallback` or `unmapped`.
 
 ### Changed
+
+- `final_url` on reports used to be sent with no query string. It now includes parameter names (never values), so the service can learn which parameters a page takes. `current_url` is unchanged: no query string.
+- The browser hook no longer treats a page as `ok` when its title says "page not found" or when a deep link lands on the home page. `outcome` is `null` and nothing is reported for it automatically.
+- The browser hook no longer sends `ok` for you when the lookup returned a home or search fallback (`match_quality` of `home_fallback` or `search_fallback`). Real failures (`404`, `blocked`, `needs_login`) are still reported.
 
 - After an `ok` page you didn't report, the browser hook sends that `ok` with your next `gotoGoal`. Calling `reportLast` first still takes precedence.
 - MCP CLI: failed calls return a structured error with a code and a hint, and the default timeout is 10 seconds (was 5).

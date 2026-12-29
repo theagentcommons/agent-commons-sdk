@@ -52,6 +52,13 @@ if (res.outcome === "ok") {
 }
 ```
 
+What the hook sends, and what it does not:
+
+- `current_url` is sent without its query string or fragment.
+- `final_url` on reports keeps query parameter names only, with every value replaced by `_` (`?month=_&sort=_`), via `sanitizeReportUrl`. Credentials and fragments are dropped, and names that look like an email, number, ID or token are dropped too.
+- A page that loads but has a "page not found" title, or a deep link that lands on the home page, is not treated as `ok`: `outcome` is `null`, `suspect` says why (`soft_404` / `root_redirect`), and nothing is reported until you call `reportLast(...)`.
+- When the lookup had no matching page (`find.match_quality` is `home_fallback` or `search_fallback`), the hook does not send `ok` for you (`suspect` is `fallback_match`).
+
 **Endpoint discovery (off by default):** with `sniffDataEndpoints: true`, the hook watches the pages it opens for public JSON endpoints on the same site. It sends at most one URL per page (host and path only) with your next `ok` or `wrong_page` report. It never sends response data, headers or cookies, and skips URLs with a query string and requests that look signed-in or personal.
 
 ## Stagehand

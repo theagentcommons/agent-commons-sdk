@@ -4,6 +4,9 @@ Structural typing keeps ``agent-commons-sdk`` free of a hard Playwright dependen
 Auto-reports only clear objective failures (``404``, ``blocked``, ``needs_login``) so
 broken URLs are held immediately, while leaving semantic outcomes (``ok``, ``wrong_page``)
 to the caller via ``await hook.report_last(...)``.
+
+Pages that load but look wrong (a "not found" title, a deep link that lands on the home page)
+and weak matches (home/search fallbacks) are never reported automatically, as ``ok`` or otherwise.
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ import re
 import urllib.parse
 import weakref
 from dataclasses import dataclass, replace
-from typing import Any, Awaitable, Callable, Optional, Protocol
+from typing import Any, Awaitable, Callable, Optional, Protocol, Tuple
 
 from .client import AgentCommons, FindResult, OutcomeKind, PreviousOutcome
 from .endpoint_sniffer import EndpointSniffer
@@ -28,6 +31,27 @@ _LOGIN_PATH = re.compile(
 )
 _GOAL_WANTS_LOGIN = re.compile(r"\b(log\s*in|sign\s*in|login|signin)\b", re.IGNORECASE)
 _UNFILLED_SLOT = re.compile(r"\{[^}]+\}")
+# Matched against the lower-cased title. Each alternative is a whole "page not found" phrase;
+# a bare "404" only counts when it is the title's first word and is followed by a separator.
+# Kept identical to SOFT_404_TITLE in the TypeScript SDK (ASCII-only \s and \b on purpose).
+_SOFT_404_TITLE = re.compile(
+    r"^\s*(?:error\s+)?404\s*(?:$|[-:|]|\u2013|\u2014|\u00b7|not\s+found|error|page)"
+    r"|^\s*(?:page\s+)?not\s+found\s*(?:$|[-:|!.]|\u2013|\u2014|\u00b7)"
+    r"|\bpage\s+(?:not\s+found|cannot\s+be\s+found|can(?:'|\u2019)?t\s+be\s+found"
+    r"|could\s+not\s+be\s+found|couldn(?:'|\u2019)?t\s+be\s+found|does\s+not\s+exist"
+    r"|doesn(?:'|\u2019)?t\s+exist|no\s+longer\s+exists)\b"
+    r"|seite\s+(?:wurde\s+)?nicht\s+gefunden|page\s+non\s+trouv|page\s+introuvable"
+    r"|p[a\u00e1]gina\s+no\s+encontrada|p[a\u00e1]gina\s+n[a\u00e3]o\s+encontrada"
+    r"|pagina\s+non\s+trovata|pagina\s+niet\s+gevonden",
+    re.ASCII,
+)
+# A goal that is itself about error pages (e.g. docs for HTTP 404) makes such a title expected.
+_GOAL_ABOUT_NOT_FOUND = re.compile(
+    r"\b404\b|not\s+found|error\s+(?:page|code)|status\s+code", re.IGNORECASE | re.ASCII
+)
+_URL_PATH_AND_HASH = re.compile(r"https?://[^/?#]*([^?#]*)(?:\?[^#]*)?(#.*)?", re.IGNORECASE)
+_LOCALE_PREFIX = re.compile(r"^/[a-z]{2}(?:[-_][a-z]{2})?(?=/|$)", re.IGNORECASE)
+_NO_AUTO_OK_MATCH_QUALITY = frozenset({"home_fallback", "search_fallback"})
 _AUTO_REPORT_OUTCOMES = frozenset({"404", "blocked", "needs_login"})
 _TWO_PART_TLDS = frozenset(
     {
@@ -75,17 +99,73 @@ def _read_attr_or_call(obj: Any, name: str, default: Any = None) -> Any:
     return val() if callable(val) else val
 
 
+def _path_below_root(url: str) -> Optional[Tuple[str, bool]]:
+    """Path with any leading locale segment (``/en``, ``/pt-br``) and trailing slashes removed."""
+    m = _URL_PATH_AND_HASH.fullmatch(url or "")
+    if not m:
+        return None
+    path = _LOCALE_PREFIX.sub("", m.group(1) or "", count=1).rstrip("/")
+    return path, bool(re.match(r"#[/!]", m.group(2) or ""))
+
+
+def _fold(text: Optional[str]) -> str:
+    """Lower-case and collapse all whitespace (including non-breaking spaces) to single spaces."""
+    return re.sub(r"\s+", " ", (text or "").lower()).strip()
+
+
+def navigation_suspect(
+    *,
+    final_url: str,
+    requested_url: Optional[str] = None,
+    title: str = "",
+    heading: str = "",
+    goal: str = "",
+) -> Optional[str]:
+    """Spot a page that loaded (2xx/3xx) but should not be trusted as ``ok``.
+
+    - ``"soft_404"``: the title (or heading, if you pass one) says the page was not found.
+    - ``"root_redirect"``: ``requested_url`` was a deep link and ``final_url`` is the site's home
+      page (optionally under a locale prefix). Hash-routed home URLs (``/#/route``) are not flagged.
+
+    Returns ``None`` when neither applies.
+    """
+    if not _GOAL_ABOUT_NOT_FOUND.search(goal or "") and (
+        _SOFT_404_TITLE.search(_fold(title)) or _SOFT_404_TITLE.search(_fold(heading))
+    ):
+        return "soft_404"
+    if requested_url:
+        requested = _path_below_root(requested_url)
+        landed = _path_below_root(final_url or "")
+        if requested and requested[0] and landed and not landed[0] and not landed[1]:
+            return "root_redirect"
+    return None
+
+
+def _is_fallback_match(find: Optional[FindResult]) -> bool:
+    """True when /v1/find said it had no matching page (older servers omit the field: False)."""
+    return bool(find is not None and find.match_quality in _NO_AUTO_OK_MATCH_QUALITY)
+
+
+def _loaded(response: Any) -> bool:
+    status = _read_attr_or_call(response, "status", None)
+    return isinstance(status, int) and 200 <= status < 400
+
+
 def classify_navigation_outcome(
     *,
     status: Optional[int],
     final_url: str,
     title: str = "",
     goal: str = "",
+    requested_url: Optional[str] = None,
+    heading: str = "",
 ) -> Optional[OutcomeKind]:
     """Classify a Playwright navigation result into an Agent Commons outcome.
 
-    Returns ``None`` for inconclusive results (``None`` same-page response or ``5xx``)
-    so good URLs are never penalized.
+    Returns ``None`` for inconclusive results (``None`` same-page response, ``5xx``, or a page
+    that loaded but looks like a soft 404 or a deep-link-to-home redirect; see
+    ``navigation_suspect``) so good URLs are never penalized and bad ones are never confirmed.
+    Pass ``requested_url`` (the URL given to ``goto``) to enable the redirect check.
     """
     if status in (404, 410):
         return "404"
@@ -98,7 +178,14 @@ def classify_navigation_outcome(
     if status is None or status >= 500:
         return None
     if 200 <= status < 400:
-        return "ok"
+        suspect = navigation_suspect(
+            final_url=final_url,
+            requested_url=requested_url,
+            title=title,
+            heading=heading,
+            goal=goal,
+        )
+        return None if suspect else "ok"
     return None
 
 
@@ -145,6 +232,10 @@ class NavigateGoalResult:
     final_url: str
     outcome: Optional[OutcomeKind]
     reported: bool
+    # Set when the page loaded but nothing is reported for it automatically:
+    # "soft_404" (title says not found), "root_redirect" (deep link landed on the home page) or
+    # "fallback_match" (the lookup returned a home/search fallback). Call report_last() yourself.
+    suspect: Optional[str] = None
 
 
 class AgentCommonsBrowserHook:
@@ -271,6 +362,7 @@ class AgentCommonsBrowserHook:
                             status=_read_attr_or_call(retry_resp, "status", None),
                             final_url=final_url,
                             title=title,
+                            requested_url=hit.url,
                         )
                         self._settle_sniffer(hit.report_token, retry_resp, outcome)
                         self._last_token = hit.report_token or None
@@ -367,7 +459,17 @@ class AgentCommonsBrowserHook:
             final_url=final_url,
             title=title,
             goal=goal,
+            requested_url=target_url,
         )
+        suspect: Optional[str] = (
+            navigation_suspect(
+                final_url=final_url, requested_url=target_url, title=title, goal=goal
+            )
+            if _loaded(response)
+            else None
+        )
+        if not suspect and outcome == "ok" and opened_find_url and _is_fallback_match(find):
+            suspect = "fallback_match"
 
         if find is not None:
             self._settle_sniffer(find.report_token, response, outcome)
@@ -428,11 +530,28 @@ class AgentCommonsBrowserHook:
                         final_url=active_final_url,
                         title=retry_title,
                         goal=goal,
+                        requested_url=plan_b.url,
                     )
+                    suspect = (
+                        navigation_suspect(
+                            final_url=active_final_url,
+                            requested_url=plan_b.url,
+                            title=retry_title,
+                            goal=goal,
+                        )
+                        if _loaded(active_response)
+                        else None
+                    )
+                    if not suspect and active_outcome == "ok" and _is_fallback_match(plan_b):
+                        suspect = "fallback_match"
                     self._settle_sniffer(plan_b.report_token, active_response, active_outcome)
                     self._last_token = plan_b.report_token or None
                     self._last_final_url = active_final_url
-                    if active_outcome == "ok" and plan_b.report_token:
+                    if (
+                        active_outcome == "ok"
+                        and plan_b.report_token
+                        and not _is_fallback_match(plan_b)
+                    ):
                         self._pending_previous = PreviousOutcome(
                             report_token=plan_b.report_token,
                             outcome="ok",
@@ -458,9 +577,16 @@ class AgentCommonsBrowserHook:
                     outcome=outcome,
                     final_url=final_url,
                 )
-        elif opened_find_url and find is not None and find.report_token and outcome == "ok":
+        elif (
+            opened_find_url
+            and find is not None
+            and find.report_token
+            and outcome == "ok"
+            and not _is_fallback_match(find)
+        ):
             # Lazily piggyback "ok" onto the next goto_goal call without burning _last_token,
             # so an explicit report_last("wrong_page", note=...) still takes precedence.
+            # Never for a home/search fallback: the page opening says nothing about the goal.
             self._pending_previous = PreviousOutcome(
                 report_token=find.report_token,
                 outcome="ok",
@@ -473,6 +599,7 @@ class AgentCommonsBrowserHook:
             final_url=active_final_url,
             outcome=active_outcome,
             reported=reported,
+            suspect=suspect,
         )
 
     async def report_last(

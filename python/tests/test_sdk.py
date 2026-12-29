@@ -4,6 +4,7 @@ import asyncio
 import http.server
 import inspect
 import json
+import re
 import sys
 import threading
 import types
@@ -23,8 +24,10 @@ from agent_commons import (
     attach_agent_commons,
     classify_navigation_outcome,
     make_agent_commons_tools,
+    navigation_suspect,
     register_browser_use_tools,
     sanitize_current_url,
+    sanitize_report_url,
 )
 from agent_commons.endpoint_sniffer import clean_endpoint_candidate, headers_look_anonymous
 
@@ -97,6 +100,86 @@ class TestClient(unittest.TestCase):
         self.assertIsNone(sanitize_current_url("javascript:alert(1)"))
         self.assertIsNone(sanitize_current_url(None))
 
+    def test_sanitize_report_url_matches_shared_vectors(self) -> None:
+        path = Path(__file__).parents[2] / "sdk/test/fixtures/report-url-vectors.json"
+        vectors = json.loads(path.read_text(encoding="utf-8"))["vectors"]
+        self.assertGreater(len(vectors), 40)
+        name_value = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,30}(?:\[\])?=_")
+        for v in vectors:
+            with self.subTest(v["note"]):
+                out = sanitize_report_url(v["input"])
+                self.assertEqual(out, v["expected"])
+                if out is None:
+                    continue
+                # Running it again changes nothing, and every parameter is exactly name=_.
+                self.assertEqual(sanitize_report_url(out), out)
+                self.assertIsNone(re.search(r"[@#\s]", out))
+                query = out.split("?", 1)[1] if "?" in out else ""
+                for pair in filter(None, query.split("&")):
+                    self.assertIsNotNone(name_value.fullmatch(pair), pair)
+        self.assertIsNone(sanitize_report_url(None))
+        self.assertIsNone(sanitize_report_url(42))  # type: ignore[arg-type]
+
+    def test_reports_send_sanitized_final_url_and_omit_unusable_ones(self) -> None:
+        sent: List[Dict[str, Any]] = []
+
+        def transport(
+            _method: str,
+            _url: str,
+            _headers: Dict[str, str],
+            body: Optional[bytes],
+            _timeout: float,
+        ) -> Tuple[int, bytes]:
+            sent.append(json.loads(body.decode("utf-8")) if body else {})
+            return 200, _json_bytes({"accepted": True, "results": []})
+
+        ac = AgentCommons(transport=transport)
+        dirty = (
+            "https://jane:pw@www.amtrak.com/schedules?month=2026-01&sort=price"
+            "&jane%40example.com=1&sid=9f8e7d6c5b4a39281706f5e4d3c2b1a0#top"
+        )
+        clean = "https://www.amtrak.com/schedules?month=_&sid=_&sort=_"
+
+        ac.report_outcome("rt2.a", "ok", final_url=dirty)
+        ac.find_batch(
+            [
+                {
+                    "site": "amtrak.com",
+                    "goal": "schedules",
+                    "previous": PreviousOutcome("rt2.b", "ok", final_url=dirty),
+                },
+                {
+                    "site": "amtrak.com",
+                    "goal": "schedules",
+                    "previous": {"report_token": "rt2.c", "outcome": "ok", "final_url": dirty},
+                },
+                {
+                    "site": "amtrak.com",
+                    "goal": "schedules",
+                    "previous": {"report_token": "rt2.d", "outcome": "ok", "final_url": "nope"},
+                },
+            ]
+        )
+        ac.report_outcome("rt2.e", "ok", final_url="not a url")
+
+        self.assertEqual(sent[0]["final_url"], clean)
+        queries = sent[1]["queries"]
+        self.assertEqual(queries[0]["previous"]["final_url"], clean)
+        self.assertEqual(queries[1]["previous"]["final_url"], clean)
+        self.assertNotIn("final_url", queries[2]["previous"])
+        self.assertNotIn("final_url", sent[2])
+        wire = json.dumps(sent)
+        for leaked in ("2026-01", "price", "jane", "9f8e7d6c", "pw@", "top"):
+            self.assertNotIn(leaked, wire)
+
+    def test_find_result_match_quality_is_optional(self) -> None:
+        self.assertIsNone(FindResult.from_dict(_sample_find()).match_quality)
+        self.assertEqual(
+            FindResult.from_dict(_sample_find(match_quality="home_fallback")).match_quality,
+            "home_fallback",
+        )
+        self.assertIsNone(FindResult.from_dict(_sample_find(match_quality=7)).match_quality)
+
     def test_base_url_scheme_validation(self) -> None:
         with self.assertRaises(ValueError):
             AgentCommons(base_url="file:///etc/passwd")
@@ -135,7 +218,10 @@ class TestClient(unittest.TestCase):
         self.assertEqual(hit.url, "https://www.amtrak.com/track-your-train.html")
         self.assertEqual(calls[0][2]["store_goal"], False)
         self.assertEqual(calls[0][2]["current_url"], "https://www.amtrak.com/home")
-        self.assertEqual(calls[0][2]["previous"]["final_url"], "https://www.amtrak.com/prev")
+        # final_url keeps the parameter name for the route learner, never the value.
+        self.assertEqual(
+            calls[0][2]["previous"]["final_url"], "https://www.amtrak.com/prev?secret=_"
+        )
 
         rep = ac.report_outcome(
             hit.report_token,
@@ -143,7 +229,9 @@ class TestClient(unittest.TestCase):
             final_url="https://www.amtrak.com/track-your-train.html?x=1",
         )
         self.assertTrue(rep.accepted)
-        self.assertEqual(calls[1][2]["final_url"], "https://www.amtrak.com/track-your-train.html")
+        self.assertEqual(
+            calls[1][2]["final_url"], "https://www.amtrak.com/track-your-train.html?x=_"
+        )
 
         summary = ac.get_site_summary("https://www.amtrak.com/home")
         self.assertEqual(summary, "# amtrak.com\n")
@@ -550,6 +638,182 @@ class TestBrowserHook(unittest.IsolatedAsyncioTestCase):
         hook.detach()
 
 
+class TestSuspectPages(unittest.IsolatedAsyncioTestCase):
+    """Pages that load but are not reported as ok."""
+
+    WIDGET = "https://www.example.com/products/widget"
+
+    def _setup(
+        self,
+        finds: List[Dict[str, Any]],
+        responses: Dict[str, Optional[_FakeResponse]],
+        titles: Optional[Dict[str, str]] = None,
+        **options: Any,
+    ) -> Tuple[Any, _FakePage, List[Dict[str, Any]], List[Dict[str, Any]]]:
+        find_bodies: List[Dict[str, Any]] = []
+        report_bodies: List[Dict[str, Any]] = []
+
+        def transport(
+            _m: str, url: str, _h: Dict[str, str], body: Optional[bytes], _t: float
+        ) -> Tuple[int, bytes]:
+            payload = json.loads(body.decode("utf-8")) if body else {}
+            if url.endswith("/v1/find"):
+                find_bodies.append(payload)
+                n = len(find_bodies)
+                spec = finds[min(n, len(finds)) - 1]
+                return 200, _json_bytes(
+                    _sample_find(
+                        **{"site": "example.com", "url": self.WIDGET, "report_token": f"rt2.t{n}", **spec}
+                    )
+                )
+            report_bodies.append(payload)
+            return 200, _json_bytes({"accepted": True})
+
+        page = _FakePage(responses, titles)
+        hook = attach_agent_commons(page, client=AgentCommons(transport=transport), **options)
+        return hook, page, find_bodies, report_bodies
+
+    def test_shared_suspect_cases_match_typescript(self) -> None:
+        path = Path(__file__).parents[2] / "sdk/test/fixtures/navigation-suspect-cases.json"
+        cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+        self.assertGreater(len(cases), 30)
+        for c in cases:
+            with self.subTest(c["note"]):
+                kwargs = dict(
+                    final_url=c["finalUrl"],
+                    requested_url=c["requestedUrl"],
+                    title=c["title"],
+                    goal=c["goal"],
+                )
+                self.assertEqual(navigation_suspect(**kwargs), c["expected"])
+                # A suspect page is inconclusive: never "ok", and never a failure either.
+                self.assertEqual(
+                    classify_navigation_outcome(status=200, **kwargs),
+                    None if c["expected"] else "ok",
+                )
+                # Real HTTP failures are classified as before, whatever the title says.
+                self.assertEqual(classify_navigation_outcome(status=404, **kwargs), "404")
+        self.assertEqual(
+            navigation_suspect(final_url=self.WIDGET, heading="Page not found"), "soft_404"
+        )
+
+    async def test_soft_404_reports_nothing_and_keeps_token_for_report_last(self) -> None:
+        hook, _page, finds, reports = self._setup(
+            [{}],
+            {self.WIDGET: _FakeResponse(200, self.WIDGET)},
+            {self.WIDGET: "Page Not Found | Example"},
+        )
+        res = await hook.goto_goal("example.com", "buy a widget")
+        self.assertIsNone(res.outcome)
+        self.assertEqual(res.suspect, "soft_404")
+        self.assertFalse(res.reported)
+        self.assertEqual(reports, [])
+
+        await hook.goto_goal("example.com", "buy a widget")
+        self.assertNotIn("previous", finds[1])
+
+        # The caller can still say what happened; the hook does not guess "404" from a title.
+        self.assertTrue(await hook.report_last("404"))
+        self.assertEqual([r["outcome"] for r in reports], ["404"])
+
+    async def test_deep_link_landing_on_home_reports_nothing(self) -> None:
+        for retry_on_failure in (False, True):
+            with self.subTest(retry_on_failure=retry_on_failure):
+                home = "https://www.example.com/"
+                hook, page, finds, reports = self._setup(
+                    [{}],
+                    {self.WIDGET: _FakeResponse(200, home)},
+                    {home: "Example"},
+                    retry_on_failure=retry_on_failure,
+                )
+                res = await hook.goto_goal("example.com", "buy a widget")
+                self.assertIsNone(res.outcome)
+                self.assertEqual(res.suspect, "root_redirect")
+                self.assertFalse(res.reported)
+                self.assertEqual(res.final_url, home)
+                self.assertEqual(page.visited, [self.WIDGET])
+                self.assertEqual(reports, [])
+                self.assertEqual(len(finds), 1)
+
+                await hook.goto_goal("example.com", "buy a widget")
+                self.assertNotIn("previous", finds[1])
+
+    async def test_no_ok_piggyback_for_home_or_search_fallback(self) -> None:
+        for quality, url in (
+            ("home_fallback", "https://www.example.com/"),
+            ("search_fallback", "https://www.example.com/search?q=widget"),
+        ):
+            with self.subTest(quality):
+                hook, _page, finds, reports = self._setup(
+                    [{"url": url, "match_quality": quality}],
+                    {url: _FakeResponse(200, url)},
+                    {url: "Example"},
+                )
+                res = await hook.goto_goal("example.com", "buy a widget")
+                # The page did open, so the navigation is "ok"; it is not evidence about the goal.
+                self.assertEqual(res.outcome, "ok")
+                self.assertEqual(res.suspect, "fallback_match")
+                self.assertFalse(res.reported)
+                await hook.goto_goal("example.com", "buy a widget")
+                self.assertNotIn("previous", finds[1])
+                self.assertEqual(reports, [])
+
+                # An explicit verdict from the caller is still sent.
+                self.assertTrue(await hook.report_last("wrong_page"))
+                self.assertEqual([r["outcome"] for r in reports], ["wrong_page"])
+
+    async def test_ok_still_piggybacks_for_other_match_qualities_and_older_servers(self) -> None:
+        for quality in ("exact", "hub", "unmapped", None, "something_new"):
+            with self.subTest(quality):
+                hook, _page, finds, _reports = self._setup(
+                    [{"match_quality": quality} if quality else {}],
+                    {self.WIDGET: _FakeResponse(200, self.WIDGET)},
+                    {self.WIDGET: "Widget | Example"},
+                )
+                res = await hook.goto_goal("example.com", "buy a widget")
+                self.assertEqual(res.outcome, "ok")
+                self.assertIsNone(res.suspect)
+                await hook.goto_goal("example.com", "buy a widget")
+                self.assertEqual(
+                    finds[1]["previous"],
+                    {"report_token": "rt2.t1", "outcome": "ok", "final_url": self.WIDGET},
+                )
+
+    async def test_real_404_on_fallback_result_is_still_auto_reported(self) -> None:
+        url = "https://www.example.com/search?q=widget"
+        hook, _page, _finds, reports = self._setup(
+            [{"url": url, "match_quality": "search_fallback"}],
+            {url: _FakeResponse(404, url)},
+            {url: "Not Found"},
+        )
+        res = await hook.goto_goal("example.com", "buy a widget")
+        self.assertEqual(res.outcome, "404")
+        self.assertIsNone(res.suspect)
+        self.assertTrue(res.reported)
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0]["outcome"], "404")
+        # Parameter name only: the search term never leaves the machine in a report.
+        self.assertEqual(reports[0]["final_url"], "https://www.example.com/search?q=_")
+
+    async def test_no_ok_piggyback_for_plan_b_fallback(self) -> None:
+        home = "https://www.example.com/"
+        hook, page, finds, _reports = self._setup(
+            [{}, {"url": home, "match_quality": "home_fallback"}, {}],
+            {self.WIDGET: _FakeResponse(404, self.WIDGET), home: _FakeResponse(200, home)},
+            {self.WIDGET: "Not Found", home: "Example"},
+            retry_on_failure=True,
+        )
+        res = await hook.goto_goal("example.com", "buy a widget")
+        self.assertEqual(page.visited, [self.WIDGET, home])
+        self.assertEqual(finds[1]["previous"]["outcome"], "404")
+        self.assertEqual(finds[1]["previous"]["report_token"], "rt2.t1")
+        self.assertEqual(res.outcome, "ok")
+        self.assertEqual(res.suspect, "fallback_match")
+
+        await hook.goto_goal("example.com", "something else")
+        self.assertNotIn("previous", finds[2])
+
+
 class TestIntegrations(unittest.IsolatedAsyncioTestCase):
     async def test_plain_tools_and_browser_use_registration(self) -> None:
         def transport(
@@ -845,7 +1109,7 @@ class TestAgentFrameworkTools(unittest.TestCase):
                 sent = self.reports[-1]
                 self.assertEqual(sent["report_token"], "rt2.x")
                 self.assertEqual(sent["outcome"], "ok")
-                self.assertEqual(sent["final_url"], "https://www.amtrak.com/x")
+                self.assertEqual(sent["final_url"], "https://www.amtrak.com/x?session=_")
                 self.assertEqual(sent["note"], "Dismiss the ZIP modal first")
                 self.assertEqual(sent["data_endpoint"], "https://www.amtrak.com/api/status.json")
                 out = tools["report_outcome"](report_token="rt2.x", outcome="404")

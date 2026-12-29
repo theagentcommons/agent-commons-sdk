@@ -1,10 +1,61 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   attachAgentCommons,
   classifyNavigationOutcome,
+  navigationSuspect,
   type PlaywrightPageLike,
 } from "../src/browser-hook.js";
 import { AgentCommons } from "../src/index.js";
+
+interface SuspectCase {
+  note: string;
+  title: string;
+  goal: string;
+  requestedUrl: string | null;
+  finalUrl: string;
+  expected: "soft_404" | "root_redirect" | null;
+}
+const SUSPECT_CASES = (
+  JSON.parse(
+    readFileSync(new URL("./fixtures/navigation-suspect-cases.json", import.meta.url), "utf8"),
+  ) as { cases: SuspectCase[] }
+).cases;
+
+/** Fake Agent Commons API: answers /v1/find from `finds` in order and records every request. */
+function makeFakeApi(finds: Array<Record<string, unknown>>) {
+  const findBodies: Array<Record<string, unknown>> = [];
+  const reportBodies: Array<Record<string, unknown>> = [];
+  let n = 0;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    if (String(url).endsWith("/v1/find")) {
+      findBodies.push(body);
+      const spec = finds[Math.min(n, finds.length - 1)] ?? {};
+      n += 1;
+      return new Response(
+        JSON.stringify({
+          site: "example.com",
+          mapped: true,
+          way_in: "plain HTTP request works",
+          url: "https://www.example.com/products/widget",
+          ready: true,
+          notes: "",
+          fallbacks: [],
+          report_token: `rt2.t${n}`,
+          report_url: "https://agent-commons.org/r/x/ok",
+          cached: false,
+          took_ms: 5,
+          ...spec,
+        }),
+        { status: 200 },
+      );
+    }
+    reportBodies.push(body);
+    return new Response(JSON.stringify({ accepted: true }), { status: 200 });
+  };
+  return { client: new AgentCommons({ fetch: fetchImpl }), findBodies, reportBodies };
+}
 
 function makeFakePage(
   responses: Record<string, { status: number | null; title?: string; finalUrl?: string }>,
@@ -387,5 +438,141 @@ describe("Playwright browser hook (sdk/src/browser-hook.ts)", () => {
       outcome: "ok",
       note: "Dismiss ZIP modal first",
     });
+  });
+});
+
+describe("pages that load but are not reported as ok", () => {
+  const WIDGET = "https://www.example.com/products/widget";
+
+  it("navigationSuspect matches every shared case (same file as the Python SDK)", () => {
+    expect(SUSPECT_CASES.length).toBeGreaterThan(30);
+    for (const c of SUSPECT_CASES) {
+      const input = {
+        finalUrl: c.finalUrl,
+        requestedUrl: c.requestedUrl ?? undefined,
+        title: c.title,
+        goal: c.goal,
+      };
+      expect(navigationSuspect(input), c.note).toBe(c.expected);
+      // A suspect page is inconclusive: never "ok", and never a failure either.
+      expect(classifyNavigationOutcome({ status: 200, ...input }), c.note).toBe(
+        c.expected ? null : "ok",
+      );
+      // Real HTTP failures are classified as before, whatever the title says.
+      expect(classifyNavigationOutcome({ status: 404, ...input }), c.note).toBe("404");
+    }
+    expect(navigationSuspect({ finalUrl: WIDGET, heading: "Page not found" })).toBe("soft_404");
+  });
+
+  it("reports nothing for a soft 404: no auto-report, no piggybacked ok, token kept for reportLast", async () => {
+    const api = makeFakeApi([{}]);
+    const { page } = makeFakePage({ [WIDGET]: { status: 200, title: "Page Not Found | Example" } });
+    const hook = attachAgentCommons(page, { client: api.client });
+
+    const res = await hook.gotoGoal("example.com", "buy a widget");
+    expect(res).toMatchObject({ outcome: null, suspect: "soft_404", reported: false });
+    expect(api.reportBodies).toHaveLength(0);
+
+    await hook.gotoGoal("example.com", "buy a widget");
+    expect(api.findBodies[1]).not.toHaveProperty("previous");
+
+    // The caller can still say what happened; the hook does not guess "404" from a title.
+    expect(await hook.reportLast("404")).toBe(true);
+    expect(api.reportBodies).toEqual([expect.objectContaining({ outcome: "404" })]);
+  });
+
+  it("reports nothing when a deep link lands on the home page, including with retryOnFailure", async () => {
+    for (const retryOnFailure of [false, true]) {
+      const api = makeFakeApi([{}]);
+      const { page, visited } = makeFakePage({
+        [WIDGET]: { status: 200, title: "Example", finalUrl: "https://www.example.com/" },
+      });
+      const hook = attachAgentCommons(page, { client: api.client, retryOnFailure });
+
+      const res = await hook.gotoGoal("example.com", "buy a widget");
+      expect(res).toMatchObject({ outcome: null, suspect: "root_redirect", reported: false });
+      expect(res.finalUrl).toBe("https://www.example.com/");
+      expect(visited).toEqual([WIDGET]);
+      expect(api.reportBodies).toHaveLength(0);
+      expect(api.findBodies).toHaveLength(1);
+
+      await hook.gotoGoal("example.com", "buy a widget");
+      expect(api.findBodies[1]).not.toHaveProperty("previous");
+    }
+  });
+
+  it("does not piggyback ok for home_fallback or search_fallback results", async () => {
+    for (const match_quality of ["home_fallback", "search_fallback"]) {
+      const url =
+        match_quality === "home_fallback"
+          ? "https://www.example.com/"
+          : "https://www.example.com/search?q=widget";
+      const api = makeFakeApi([{ url, match_quality }]);
+      const { page } = makeFakePage({ [url]: { status: 200, title: "Example" } });
+      const hook = attachAgentCommons(page, { client: api.client });
+
+      const res = await hook.gotoGoal("example.com", "buy a widget");
+      // The page did open, so the navigation is "ok"; it is just not evidence about the goal.
+      expect(res).toMatchObject({ outcome: "ok", suspect: "fallback_match", reported: false });
+      await hook.gotoGoal("example.com", "buy a widget");
+      expect(api.findBodies[1], match_quality).not.toHaveProperty("previous");
+      expect(api.reportBodies).toHaveLength(0);
+
+      // An explicit verdict from the caller is still sent.
+      expect(await hook.reportLast("wrong_page")).toBe(true);
+      expect(api.reportBodies).toEqual([expect.objectContaining({ outcome: "wrong_page" })]);
+    }
+  });
+
+  it("still piggybacks ok for exact, hub and unmapped results and for servers without match_quality", async () => {
+    for (const match_quality of ["exact", "hub", "unmapped", undefined, "something_new"]) {
+      const api = makeFakeApi([match_quality ? { match_quality } : {}]);
+      const { page } = makeFakePage({ [WIDGET]: { status: 200, title: "Widget | Example" } });
+      const hook = attachAgentCommons(page, { client: api.client });
+
+      const res = await hook.gotoGoal("example.com", "buy a widget");
+      expect(res).toMatchObject({ outcome: "ok", suspect: null });
+      await hook.gotoGoal("example.com", "buy a widget");
+      expect(api.findBodies[1]?.previous, String(match_quality)).toMatchObject({
+        report_token: "rt2.t1",
+        outcome: "ok",
+        final_url: WIDGET,
+      });
+    }
+  });
+
+  it("still auto-reports a real 404 on a fallback result", async () => {
+    const url = "https://www.example.com/search?q=widget";
+    const api = makeFakeApi([{ url, match_quality: "search_fallback" }]);
+    const { page } = makeFakePage({ [url]: { status: 404, title: "Not Found" } });
+    const hook = attachAgentCommons(page, { client: api.client });
+
+    const res = await hook.gotoGoal("example.com", "buy a widget");
+    expect(res).toMatchObject({ outcome: "404", suspect: null, reported: true });
+    expect(api.reportBodies).toEqual([
+      expect.objectContaining({
+        outcome: "404",
+        // Parameter name only: the search term never leaves the machine in a report.
+        final_url: "https://www.example.com/search?q=_",
+      }),
+    ]);
+  });
+
+  it("does not piggyback ok for a Plan-B result that is itself a fallback", async () => {
+    const home = "https://www.example.com/";
+    const api = makeFakeApi([{}, { url: home, match_quality: "home_fallback" }, {}]);
+    const { page, visited } = makeFakePage({
+      [WIDGET]: { status: 404, title: "Not Found" },
+      [home]: { status: 200, title: "Example" },
+    });
+    const hook = attachAgentCommons(page, { client: api.client, retryOnFailure: true });
+
+    const res = await hook.gotoGoal("example.com", "buy a widget");
+    expect(visited).toEqual([WIDGET, home]);
+    expect(api.findBodies[1]?.previous).toMatchObject({ report_token: "rt2.t1", outcome: "404" });
+    expect(res).toMatchObject({ outcome: "ok", suspect: "fallback_match" });
+
+    await hook.gotoGoal("example.com", "something else");
+    expect(api.findBodies[2]).not.toHaveProperty("previous");
   });
 });
