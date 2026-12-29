@@ -91,6 +91,11 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
           .boolean()
           .optional()
           .describe("Store redacted goal to improve site coverage (default: true; false opts out)"),
+        exclude_tokens: z
+          .array(z.string().min(1).max(512))
+          .max(5)
+          .optional()
+          .describe("Optional list of up to 5 prior report_tokens to exclude for Plan C+ recovery"),
         previous: z
           .object({
             report_token: z.string(),
@@ -118,12 +123,18 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
           agent: args.agent,
           rig: args.rig,
           storeGoal: args.store_goal,
+          excludeTokens: args.exclude_tokens,
           previous: args.previous,
         });
         const lines = [
           `URL: ${r.url}${r.ready ? "" : " (fill remaining {slots})"}`,
           `Way in: ${r.way_in}`,
         ];
+        if (r.shortcut) {
+          lines.push(
+            `Shortcut (${r.shortcut.kind}): ${r.shortcut.url} (${r.shortcut.description})`,
+          );
+        }
         if (r.template_url) lines.push(`Template: ${r.template_url}`);
         if (r.notes) lines.push(`Notes: ${r.notes}`);
         if (r.fallbacks.length > 0) {
@@ -137,6 +148,135 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
         return {
           content: [{ type: "text", text: lines.join("\n") }],
           structuredContent: r as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return formatSdkToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "check_site",
+    {
+      title: "Check site access & shortcuts",
+      description:
+        "Fast (~10ms, zero-LLM) preflight check for a domain: access lane, bot manager, MCP/OpenAPI/llms.txt/JSON endpoints, and top pages.",
+      inputSchema: {
+        site: z.string().describe("Website domain or brand, e.g. amtrak.com"),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const res = await client.getSite(args.site);
+        if (!res) {
+          return {
+            content: [{ type: "text", text: `${args.site}: unavailable` }],
+            structuredContent: { site: args.site, mapped: false },
+          };
+        }
+        const lines = [
+          `Site: ${res.site} (${res.card_count} pages mapped)`,
+          `Way in: ${res.way_in}`,
+          ...res.top_pages.slice(0, 5).map((p) => `- ${p.url} (${p.title})`),
+        ];
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return formatSdkToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "discover_sites",
+    {
+      title: "Discover official sites for a goal",
+      description:
+        "Find the official website(s) that handle a goal without knowing the domain beforehand.",
+      inputSchema: {
+        goal: z.string().describe("Task or service you want to find the official site for"),
+        limit: z.number().int().min(1).max(5).optional(),
+        agent: z.string().optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const res = await client.discover({
+          goal: args.goal,
+          limit: args.limit,
+          agent: args.agent,
+        });
+        const text =
+          res.matches.length === 0
+            ? "No official sites matched this goal."
+            : res.matches.map((m, i) => `${i + 1}. ${m.site} — ${m.url} (${m.way_in})`).join("\n");
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return formatSdkToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "batch_find_urls",
+    {
+      title: "Batch find page URLs (up to 10)",
+      description: "Resolve up to 10 (site, goal) lookups in one parallel round-trip.",
+      inputSchema: {
+        queries: z
+          .array(
+            z.object({
+              site: z.string().optional(),
+              goal: z.string(),
+              rig: z.string().optional(),
+              store_goal: z.boolean().optional(),
+            }),
+          )
+          .min(1)
+          .max(10),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const res = await client.findBatch(
+          args.queries.map((q) => ({
+            site: q.site,
+            goal: q.goal,
+            rig: q.rig,
+            storeGoal: q.store_goal,
+          })),
+        );
+        const lines = res.results.map((item, idx) =>
+          item.ok && item.result
+            ? `${idx + 1}. ${item.result.site}: ${item.result.url} | Way in: ${item.result.way_in}`
+            : `${idx + 1}. Error: ${item.error ?? "lookup failed"}`,
+        );
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: res as unknown as Record<string, unknown>,
         };
       } catch (err) {
         return formatSdkToolError(err);

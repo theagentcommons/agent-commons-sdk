@@ -100,6 +100,8 @@ export interface FindOptions {
   agent?: string;
   rig?: "plain" | "headless" | "browser" | "extension" | string;
   storeGoal?: boolean;
+  /** Up to 5 prior report_tokens whose pages should be excluded (Plan B/C+ monotonic recovery). */
+  excludeTokens?: string[];
   previous?: {
     report_token: string;
     outcome: OutcomeKind;
@@ -185,6 +187,21 @@ export interface FindHealth {
   verified_at: string | null;
 }
 
+export interface FindShortcut {
+  kind: "json" | "mcp" | "openapi" | "feed";
+  url: string;
+  ready: boolean;
+  description: string;
+}
+
+export interface FindCardMeta {
+  url_pattern: string;
+  missing_slots: string[];
+  params: Record<string, unknown>;
+  filters: string[];
+  fields: string[];
+}
+
 export interface FindResult {
   site: string;
   mapped: boolean;
@@ -205,6 +222,10 @@ export interface FindResult {
   health?: FindHealth;
   /** Raw `{slot}` template URL when `url` walked up to a slot-free parent page. */
   template_url?: string | null;
+  /** Highest-value verified browser-skip shortcut (filled JSON endpoint, MCP, OpenAPI, or feed). */
+  shortcut?: FindShortcut | null;
+  /** Compact UI filters, fields, params, and missing_slots on the matched card. */
+  card_meta?: FindCardMeta | null;
 }
 
 export interface ReportResult {
@@ -320,6 +341,7 @@ export class AgentCommons {
       agent: opts.agent ?? this.defaultAgent,
       rig: opts.rig ?? this.defaultRig,
       store_goal: opts.storeGoal ?? this.defaultStoreGoal,
+      exclude_tokens: opts.excludeTokens?.slice(0, 5),
       previous: opts.previous
         ? {
             ...opts.previous,

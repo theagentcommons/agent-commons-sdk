@@ -175,6 +175,8 @@ class FindResult:
     access: Optional[Dict[str, Any]] = None
     health: Optional[Dict[str, Any]] = None
     template_url: Optional[str] = None
+    shortcut: Optional[Dict[str, Any]] = None
+    card_meta: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "FindResult":
@@ -204,6 +206,8 @@ class FindResult:
             template_url=(
                 data.get("template_url") if isinstance(data.get("template_url"), str) else None
             ),
+            shortcut=data.get("shortcut") if isinstance(data.get("shortcut"), dict) else None,
+            card_meta=data.get("card_meta") if isinstance(data.get("card_meta"), dict) else None,
         )
 
 
