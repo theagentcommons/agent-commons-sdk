@@ -108,7 +108,86 @@ async with MCPServerStreamableHttp(params={"url": "https://agent-commons.org/mcp
 
 Both tool sets expose `find_page_url` (pass `previous_token` + `previous_outcome` to report a dead URL and get Plan B) and `report_outcome` (optional `note` and `data_endpoint`).
 
+## Smart router
+
+`smart_fetch_or_browse` turns a lookup into one plan, so you only start a browser when the page needs one:
+
+```python
+from agent_commons import smart_fetch_or_browse
+
+route = smart_fetch_or_browse("amtrak.com", "check train status")
+# route.plan: "fetch_json" | "fetch_html" | "call_mcp" | "open_headless" | "open_browser" | "hand_to_human"
+run = route.execute(browse_fn=lambda req: my_browser.open(req["url"], req["mode"]))
+if run.status == "fetched":
+    print(run.body)
+route.report("ok")  # or "wrong_page"
+```
+
+Pass `find=` instead of a site and goal to plan from an answer you already have. `plan_route(find)` is the same table with no network at all. In async code use `await route.aexecute(...)`, which also awaits an async `browse_fn`. First matching row wins (the TypeScript SDK uses the same table and the same test cases):
+
+| # | When | Plan | Target |
+|---|------|------|--------|
+| 1 | lane `bot_blocked`, `needs_login` or `geo_locked`, and the site publishes an MCP server | `call_mcp` | MCP URL |
+| 2 | same lanes, site publishes a same-site public JSON endpoint | `fetch_json` | that endpoint |
+| 3 | same lanes, nothing published | `hand_to_human` | none |
+| 4 | no usable page URL (not ready, unfilled `{slot}`, off-site, not http/https), MCP server | `call_mcp` | MCP URL |
+| 5 | no usable page URL, JSON endpoint | `fetch_json` | that endpoint |
+| 6 | no usable page URL, nothing published | `hand_to_human` | none |
+| 7 | weak match (`home_fallback`, `search_fallback`, `unmapped`), lane `browser` | `open_browser` | page URL |
+| 8 | weak match, any other lane | `open_headless` | page URL |
+| 9 | lane `plain_request`, page URL is JSON | `fetch_json` | page URL |
+| 10 | lane `plain_request` | `fetch_html` | page URL |
+| 11 | lane `headless` | `open_headless` | page URL |
+| 12 | lane `browser` | `open_browser` | page URL |
+| 13 | lane `unknown` or missing, page URL is JSON | `fetch_json`, fallback `open_headless` | page URL |
+| 14 | lane `unknown` or missing | `fetch_html`, fallback `open_headless` | page URL |
+
+`requires_auth: true` counts as `needs_login`. "Page URL is JSON" means its path ends in `.json` or it is one of the site's published JSON endpoints. A weak match is never fetched directly: the page is a home or search page that does not answer the goal, so `confident` is false and you navigate from it. Pass `can_call_mcp=False` if your agent cannot speak MCP. The SDK does not speak MCP itself: for `call_mcp`, connect to `route.url` with your own client.
+
+**No evasion.** The router never tries to get around a block:
+
+- A `bot_blocked`, `needs_login` or `geo_locked` page is never fetched and never passed to `browse_fn`. It goes to something the site itself publishes for agents, or to a human.
+- `execute()` sends one `GET` with two headers of its own: `User-Agent: agent-commons-sdk-python/<version> (+https://agent-commons.org)` and `Accept` (`application/json`, or `text/html,application/xhtml+xml;q=0.9,*/*;q=0.1`). `urllib` adds `Host`, `Accept-Encoding: identity` and `Connection: close`. No cookies, no `Authorization`, and never your Agent Commons API key. You can pass your own `user_agent` to name your agent; a browser-looking one (`Mozilla/...`) is rejected.
+- A `401`, `403`, `429` or challenge page ends the run with `status` `"blocked"` or `"needs_login"`. It is not retried, and `browse_fn` is not called. The `open_headless` fallback is used only for an unverified (`unknown`) lane whose plain request failed for another reason (network error, timeout, 5xx, unusable content).
+- It only requests URLs from the lookup, on the lookup's own site. Redirects are followed by hand (3 at most), each hop must stay on that site and may not drop from https to http, and a URL with an unfilled `{slot}` is never requested.
+- Limits: 10 s for the whole request and 2 MB of response by default (`timeout_s`, `max_bytes`).
+
+`execute()` reports a `404`, `blocked` or `needs_login` on the looked-up page for you (`auto_report=False` turns that off). It never reports `ok`; call `route.report()` once you know whether the page answered the goal. URLs come from `/v1/find`, which already applies the site's `robots.txt` for the `agent` name you pass.
+
+## Fleet telemetry (opt-in, off by default)
+
+`BeaconReporter` lets a fleet share which sites are turning agents away. It does nothing unless you construct it with `enabled=True`: no request, no thread or timer, nothing kept in memory. No environment variable turns it on.
+
+```python
+from agent_commons import BeaconReporter
+
+beacon = BeaconReporter(enabled=True, rig="browser")
+response = await page.goto(url)
+beacon.record(page.url, status=response.status if response else None)
+beacon.close()  # sends what is queued
+```
+
+Each signal is exactly five fields: `{domain, path_pattern, rig, status_class, bot_manager}`. Never sent: query strings, fragments, cookies, request or response headers, page content, titles or goals. The path is reduced before it leaves your process (`beacon_path_pattern`), and the server reduces it again:
+
+1. Everything from the first `?` or `#` is dropped, along with `;matrix` parameters.
+2. Each path segment becomes a placeholder when it could identify something: `{email}` for an address; `{uuid}`, `{n}` (all digits) and `{hex}` (8 or more hex characters); `{id}` for anything else with a digit in it (except `v1` to `v99`), anything percent-encoded or non-ASCII, anything over 40 characters, and token-like mixed-case strings. Other segments are lower-cased.
+3. The segment after `users`, `account`, `orders`, `reset`, `token` and similar words is always `{id}`.
+4. At most 6 segments and 160 characters are kept; the rest is a final `{more}`.
+
+| URL | Sent as |
+|-----|---------|
+| `https://www.shop.example/products/12345?ref=abc` | `shop.example` + `/products/{n}` |
+| `https://shop.example/users/jane.doe/orders/991234` | `shop.example` + `/users/{id}/orders/{n}` |
+| `https://shop.example/contact/jane@example.com` | `shop.example` + `/contact/{email}` |
+| `https://shop.example/blog/top-10-tips#comments` | `shop.example` + `/blog/{id}` |
+| `https://127.0.0.1/admin`, `file:///etc/passwd` | nothing |
+
+`status_class` is one of `2xx`, `3xx`, `401`, `403`, `404`, `429`, `4xx`, `5xx`, `challenge`, `network_error`. `bot_manager` is a vendor name from a fixed list (or `None`); `beacon_bot_manager(headers)` derives it from response header names only.
+
+Signals wait in a bounded queue (500 by default; the oldest are dropped) and are posted to `POST /v1/telemetry/beacon` in batches of 50, every 30 seconds on a daemon timer, on `flush()` and on `close()`. `flush()` and `close()` make a blocking request, so call them off the event loop in async code. A failed or rate-limited send is dropped, never retried, and nothing here raises into your code. The service keeps signals only for sites it already maps, and they never hold a page, change a lane or count as outcome reports.
+
 ## Privacy & Terms
 
 - **Privacy:** Goals are stored redacted by default (and are never published) to improve site coverage. Pass `store_goal=False` on `AgentCommons(...)` or any `find_page_url(...)` call to opt out completely. See [https://agent-commons.org/privacy](https://agent-commons.org/privacy).
+- **Telemetry:** Off by default. `BeaconReporter` sends anything only when you construct it with `enabled=True`; see "Fleet telemetry" above for exactly what is sent.
 - **License:** SDK code is licensed under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0). Registry data served by `agent-commons.org` is free to use via API and MCP (no bulk copying) under [Data Terms](https://agent-commons.org/terms).

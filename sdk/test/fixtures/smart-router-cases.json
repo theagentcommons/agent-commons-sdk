@@ -1,0 +1,839 @@
+{
+  "about": "Shared by sdk/test/smart-router.test.ts and python/tests/test_smart_router.py. Each case overlays `find` on `base_find` and `access` on `base_access` (access null = no access object), then expects the route plan.",
+  "base_find": {
+    "site": "shop.example",
+    "mapped": true,
+    "way_in": "",
+    "url": "https://www.shop.example/help/returns",
+    "ready": true,
+    "notes": "",
+    "fallbacks": [],
+    "report_token": "rt2.fixture",
+    "report_url": "",
+    "cached": false,
+    "took_ms": 1,
+    "match_quality": "exact",
+    "template_url": null
+  },
+  "base_access": {
+    "lane": "plain_request",
+    "recommended_action": "plain_request",
+    "bot_manager": null,
+    "requires_auth": false,
+    "observed_at": null,
+    "mcp_url": null,
+    "openapi_url": null,
+    "llms_txt": false,
+    "data_endpoints": []
+  },
+  "cases": [
+    {
+      "name": "bot_blocked with MCP goes to the site's MCP server",
+      "find": {},
+      "access": {
+        "lane": "bot_blocked",
+        "mcp_url": "https://shop.example/mcp",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_mcp",
+        "plan": "call_mcp",
+        "url": "https://shop.example/mcp",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "bot_blocked with MCP but caller cannot speak MCP uses the JSON endpoint",
+      "find": {},
+      "access": {
+        "lane": "bot_blocked",
+        "mcp_url": "https://shop.example/mcp",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {
+        "can_call_mcp": false
+      },
+      "expect": {
+        "rule": "gated_json",
+        "plan": "fetch_json",
+        "url": "https://shop.example/products.json",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "bot_blocked with only a JSON endpoint",
+      "find": {},
+      "access": {
+        "lane": "bot_blocked",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/feed.xml",
+            "kind": "feed",
+            "description": "Feed"
+          },
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_json",
+        "plan": "fetch_json",
+        "url": "https://shop.example/products.json",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "bot_blocked with nothing published is handed to a human",
+      "find": {},
+      "access": {
+        "lane": "bot_blocked"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "bot_blocked never uses an off-site or templated endpoint",
+      "find": {},
+      "access": {
+        "lane": "bot_blocked",
+        "data_endpoints": [
+          {
+            "url": "https://cdn.other.example/data.json",
+            "kind": "json",
+            "description": "Off-site"
+          },
+          {
+            "url": "https://shop.example/api/{id}.json",
+            "kind": "json",
+            "description": "Template"
+          },
+          {
+            "url": "https://shop.example/feed.xml",
+            "kind": "feed",
+            "description": "Feed"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "bot_blocked ignores a non-http MCP url",
+      "find": {},
+      "access": {
+        "lane": "bot_blocked",
+        "mcp_url": "javascript:alert(1)"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "bot_blocked with only an OpenAPI document is handed to a human",
+      "find": {},
+      "access": {
+        "lane": "bot_blocked",
+        "openapi_url": "https://shop.example/openapi.json",
+        "recommended_action": "use_site_api"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "needs_login with MCP",
+      "find": {},
+      "access": {
+        "lane": "needs_login",
+        "mcp_url": "https://shop.example/mcp"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_mcp",
+        "plan": "call_mcp",
+        "url": "https://shop.example/mcp",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "needs_login with a JSON endpoint",
+      "find": {},
+      "access": {
+        "lane": "needs_login",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_json",
+        "plan": "fetch_json",
+        "url": "https://shop.example/products.json",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "needs_login with nothing published",
+      "find": {},
+      "access": {
+        "lane": "needs_login"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "requires_auth wins over a plain lane",
+      "find": {},
+      "access": {
+        "lane": "plain_request",
+        "requires_auth": true
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "geo_locked with MCP",
+      "find": {},
+      "access": {
+        "lane": "geo_locked",
+        "mcp_url": "https://shop.example/mcp"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_mcp",
+        "plan": "call_mcp",
+        "url": "https://shop.example/mcp",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "geo_locked with nothing published",
+      "find": {},
+      "access": {
+        "lane": "geo_locked"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "gated lane stays gated even for a home fallback",
+      "find": {
+        "match_quality": "home_fallback"
+      },
+      "access": {
+        "lane": "bot_blocked"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "lane is matched case-insensitively",
+      "find": {},
+      "access": {
+        "lane": "Bot_Blocked"
+      },
+      "options": {},
+      "expect": {
+        "rule": "gated_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "not-ready URL with MCP",
+      "find": {
+        "ready": false
+      },
+      "access": {
+        "lane": "plain_request",
+        "mcp_url": "https://shop.example/mcp"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_mcp",
+        "plan": "call_mcp",
+        "url": "https://shop.example/mcp",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "unfilled slot URL with a JSON endpoint",
+      "find": {
+        "url": "https://www.shop.example/orders/{order_id}"
+      },
+      "access": {
+        "lane": "plain_request",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_json",
+        "plan": "fetch_json",
+        "url": "https://shop.example/products.json",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "unfilled slot URL with nothing published",
+      "find": {
+        "url": "https://www.shop.example/orders/{order_id}"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "percent-encoded unfilled slot is still unfilled",
+      "find": {
+        "url": "https://www.shop.example/orders/%7Border_id%7D"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "URL on another site is never used",
+      "find": {
+        "url": "https://evil.example/help/returns"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "look-alike host suffix is another site",
+      "find": {
+        "url": "https://notshop.example/help"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "non-http URL is never used",
+      "find": {
+        "url": "ftp://www.shop.example/file"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "URL with credentials is never used",
+      "find": {
+        "url": "https://user:pw@www.shop.example/help"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "empty URL",
+      "find": {
+        "url": ""
+      },
+      "access": {
+        "lane": "headless"
+      },
+      "options": {},
+      "expect": {
+        "rule": "no_url_human",
+        "plan": "hand_to_human",
+        "url": null,
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "home fallback on a plain site opens a headless browser, not a fetch",
+      "find": {
+        "url": "https://www.shop.example/",
+        "match_quality": "home_fallback"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "weak_headless",
+        "plan": "open_headless",
+        "url": "https://www.shop.example/",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "search fallback on a browser-lane site opens a real browser",
+      "find": {
+        "url": "https://www.shop.example/search",
+        "match_quality": "search_fallback"
+      },
+      "access": {
+        "lane": "browser"
+      },
+      "options": {},
+      "expect": {
+        "rule": "weak_browser",
+        "plan": "open_browser",
+        "url": "https://www.shop.example/search",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "search fallback with unknown lane",
+      "find": {
+        "url": "https://www.shop.example/search",
+        "match_quality": "search_fallback"
+      },
+      "access": {
+        "lane": "unknown"
+      },
+      "options": {},
+      "expect": {
+        "rule": "weak_headless",
+        "plan": "open_headless",
+        "url": "https://www.shop.example/search",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "unmapped site opens a headless browser at the home page",
+      "find": {
+        "url": "https://shop.example",
+        "mapped": false,
+        "match_quality": "unmapped"
+      },
+      "access": {
+        "lane": "unknown"
+      },
+      "options": {},
+      "expect": {
+        "rule": "weak_headless",
+        "plan": "open_headless",
+        "url": "https://shop.example",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "mapped false without match_quality is weak",
+      "find": {
+        "mapped": false,
+        "match_quality": null
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "weak_headless",
+        "plan": "open_headless",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "weak match does not switch to a site endpoint",
+      "find": {
+        "url": "https://www.shop.example/",
+        "match_quality": "home_fallback"
+      },
+      "access": {
+        "lane": "headless",
+        "mcp_url": "https://shop.example/mcp",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "weak_headless",
+        "plan": "open_headless",
+        "url": "https://www.shop.example/",
+        "fallback": null,
+        "confident": false
+      }
+    },
+    {
+      "name": "plain lane exact match is fetched as HTML",
+      "find": {},
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "plain_html",
+        "plan": "fetch_html",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "plain lane hub match is fetched as HTML",
+      "find": {
+        "match_quality": "hub"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "plain_html",
+        "plan": "fetch_html",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "plain lane with no match_quality (older server)",
+      "find": {
+        "match_quality": null
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "plain_html",
+        "plan": "fetch_html",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "plain lane page stays HTML even when the site has a JSON endpoint",
+      "find": {},
+      "access": {
+        "lane": "plain_request",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ],
+        "mcp_url": "https://shop.example/mcp"
+      },
+      "options": {},
+      "expect": {
+        "rule": "plain_html",
+        "plan": "fetch_html",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "plain lane URL that is a published JSON endpoint",
+      "find": {
+        "url": "https://shop.example/products.json"
+      },
+      "access": {
+        "lane": "plain_request",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "plain_json",
+        "plan": "fetch_json",
+        "url": "https://shop.example/products.json",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "plain lane URL ending in .json",
+      "find": {
+        "url": "https://www.shop.example/collections/all.json?page=2"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "plain_json",
+        "plan": "fetch_json",
+        "url": "https://www.shop.example/collections/all.json?page=2",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "headless lane",
+      "find": {},
+      "access": {
+        "lane": "headless"
+      },
+      "options": {},
+      "expect": {
+        "rule": "lane_headless",
+        "plan": "open_headless",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "headless lane keeps the browser even with a JSON endpoint",
+      "find": {},
+      "access": {
+        "lane": "headless",
+        "data_endpoints": [
+          {
+            "url": "https://shop.example/products.json",
+            "kind": "json",
+            "description": "Product list"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "rule": "lane_headless",
+        "plan": "open_headless",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "browser lane",
+      "find": {},
+      "access": {
+        "lane": "browser",
+        "bot_manager": "cloudflare"
+      },
+      "options": {},
+      "expect": {
+        "rule": "lane_browser",
+        "plan": "open_browser",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": null,
+        "confident": true
+      }
+    },
+    {
+      "name": "unknown lane tries a plain fetch with a headless fallback",
+      "find": {},
+      "access": {
+        "lane": "unknown"
+      },
+      "options": {},
+      "expect": {
+        "rule": "unknown_html",
+        "plan": "fetch_html",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": "open_headless",
+        "confident": true
+      }
+    },
+    {
+      "name": "unknown lane JSON URL",
+      "find": {
+        "url": "https://www.shop.example/api/status.json"
+      },
+      "access": {
+        "lane": "unknown"
+      },
+      "options": {},
+      "expect": {
+        "rule": "unknown_json",
+        "plan": "fetch_json",
+        "url": "https://www.shop.example/api/status.json",
+        "fallback": "open_headless",
+        "confident": true
+      }
+    },
+    {
+      "name": "unrecognised lane value is treated as unknown",
+      "find": {},
+      "access": {
+        "lane": "carrier_pigeon"
+      },
+      "options": {},
+      "expect": {
+        "rule": "unknown_html",
+        "plan": "fetch_html",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": "open_headless",
+        "confident": true
+      }
+    },
+    {
+      "name": "missing access object (older server) is treated as unknown",
+      "find": {},
+      "access": null,
+      "options": {},
+      "expect": {
+        "rule": "unknown_html",
+        "plan": "fetch_html",
+        "url": "https://www.shop.example/help/returns",
+        "fallback": "open_headless",
+        "confident": true
+      }
+    },
+    {
+      "name": "subdomain of the site is the same site",
+      "find": {
+        "url": "https://help.shop.example/returns"
+      },
+      "access": {
+        "lane": "plain_request"
+      },
+      "options": {},
+      "expect": {
+        "rule": "plain_html",
+        "plan": "fetch_html",
+        "url": "https://help.shop.example/returns",
+        "fallback": null,
+        "confident": true
+      }
+    }
+  ]
+}

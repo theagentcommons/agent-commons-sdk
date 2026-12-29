@@ -15,6 +15,9 @@ All notable changes to `@theagentcommons/sdk`.
 - `sanitizeReportUrl`, used for every `final_url` the SDK sends. It keeps query parameter names with values replaced by `_` (`?month=_&sort=_`) and drops credentials, fragments, and names that look like an email, number, ID or token.
 - `navigationSuspect`, and a `suspect` field on `gotoGoal` results (`soft_404`, `root_redirect`, `fallback_match` or `null`).
 - `FindResult.match_quality` (optional): `exact`, `hub`, `search_fallback`, `home_fallback` or `unmapped`.
+- **Smart router:** `smartFetchOrBrowse` (also `planRoute`, `routeFor`) from `@theagentcommons/sdk/router` turns a lookup into one plan: `fetch_json`, `fetch_html`, `call_mcp`, `open_headless`, `open_browser` or `hand_to_human`. `execute()` runs the plain-HTTP plans without a browser and calls your `browseFn` only when the page needs one. Blocked, login-only and geo-locked pages are never fetched or opened; a 401/403/429 or challenge page ends the run.
+- **Fleet telemetry, off by default:** `BeaconReporter` from `@theagentcommons/sdk/beacon` sends `{ domain, path_pattern, rig, status_class, bot_manager }` in batches, only when constructed with `enabled: true`. No query strings, cookies, headers, page content or goals. Also `beaconPathPattern`, `beaconLocation`, `beaconSignal`, `beaconStatusClass`, `beaconBotManager`.
+- **Stagehand:** `getSite`, `discover` and `findBatch` on the wrapper, and an opt-in `recoverOn404` that opens one of the lookup's own fallbacks after a real 404. Results gain `recovered` and `recoveredFrom`.
 
 ### Changed
 

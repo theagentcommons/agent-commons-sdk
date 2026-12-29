@@ -486,6 +486,22 @@ export class AgentCommons {
 }
 
 export {
+  BEACON_MAX_BATCH,
+  type BeaconBotManager,
+  type BeaconNavigation,
+  type BeaconOptions,
+  BeaconReporter,
+  type BeaconRig,
+  type BeaconSignal,
+  type BeaconStatusClass,
+  beaconBotManager,
+  beaconLocation,
+  beaconPathPattern,
+  beaconRig,
+  beaconSignal,
+  beaconStatusClass,
+} from "./beacon.js";
+export {
   type AgentCommonsBrowserHook,
   attachAgentCommons,
   type BrowserHookOptions,
@@ -496,3 +512,20 @@ export {
   type PlaywrightPageLike,
   type PlaywrightResponseLike,
 } from "./browser-hook.js";
+export {
+  type BrowseFn,
+  type BrowseRequest,
+  type ExecuteOptions,
+  type PlanRouteOptions,
+  planRoute,
+  ROUTER_USER_AGENT,
+  type RouteExecution,
+  type RouteExecutionStatus,
+  type RoutePlan,
+  type RoutePlanKind,
+  type RouteRule,
+  routeFor,
+  type SmartRoute,
+  type SmartRouteOptions,
+  smartFetchOrBrowse,
+} from "./smart-router.js";

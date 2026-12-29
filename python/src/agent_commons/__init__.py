@@ -1,5 +1,14 @@
 """Agent Commons Python SDK — zero runtime dependencies."""
 
+from .beacon import (
+    BeaconReporter,
+    beacon_bot_manager,
+    beacon_location,
+    beacon_path_pattern,
+    beacon_rig,
+    beacon_signal,
+    beacon_status_class,
+)
 from .browser_hook import (
     AgentCommonsBrowserHook,
     NavigateGoalResult,
@@ -35,12 +44,21 @@ from .integrations import (
     make_agent_commons_tools,
     register_browser_use_tools,
 )
+from .smart_router import (
+    ROUTER_USER_AGENT,
+    RouteExecution,
+    RoutePlan,
+    SmartRoute,
+    plan_route,
+    smart_fetch_or_browse,
+)
 
 __all__ = [
     "__version__",
     "AGENT_COMMONS_SYSTEM_PROMPT",
     "AgentCommons",
     "AgentCommonsBrowserHook",
+    "BeaconReporter",
     "BatchFindItem",
     "BatchFindResult",
     "DataEndpoint",
@@ -53,17 +71,29 @@ __all__ = [
     "PlaywrightPageLike",
     "PlaywrightResponseLike",
     "PreviousOutcome",
+    "ROUTER_USER_AGENT",
     "ReportResult",
+    "RouteExecution",
+    "RoutePlan",
     "SitePreflight",
+    "SmartRoute",
     "as_crewai_tools",
     "as_langchain_tools",
     "as_openai_agents_tools",
     "attach_agent_commons",
+    "beacon_bot_manager",
+    "beacon_location",
+    "beacon_path_pattern",
+    "beacon_rig",
+    "beacon_signal",
+    "beacon_status_class",
     "classify_navigation_outcome",
     "format_find_result",
     "make_agent_commons_tools",
     "navigation_suspect",
+    "plan_route",
     "register_browser_use_tools",
     "sanitize_current_url",
     "sanitize_report_url",
+    "smart_fetch_or_browse",
 ]

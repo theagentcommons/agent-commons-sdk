@@ -1,0 +1,198 @@
+{
+  "about": "Shared by sdk/test/beacon.test.ts, python/tests/test_beacon.py and server/test/beacon.test.ts. path_vectors: [raw path, path_pattern]; every expected pattern must also map to itself. url_vectors: [url, domain, path_pattern] (null = no signal). status_vectors: [http status, challenge page seen, status_class]. header_vectors: [response headers, bot_manager]. rig_vectors: [rig, normalised rig].",
+  "path_vectors": [
+    ["/", "/"],
+    ["", "/"],
+    ["/help/returns", "/help/returns"],
+    ["/help/returns/", "/help/returns"],
+    ["//help///returns", "/help/returns"],
+    ["/Help/Returns", "/help/returns"],
+    ["/products/12345", "/products/{n}"],
+    ["/products/12345/reviews", "/products/{n}/reviews"],
+    ["/item/550e8400-e29b-41d4-a716-446655440000", "/item/{uuid}"],
+    ["/commit/9fceb02d0ae598e95dc970b74767f19372d61af8", "/commit/{hex}"],
+    ["/c/deadbeef", "/c/{hex}"],
+    ["/c/DEADBEEF01", "/c/{hex}"],
+    ["/api/v2/items", "/api/v2/items"],
+    ["/api/V1/items", "/api/v1/items"],
+    ["/api/v123/items", "/api/{id}/items"],
+    ["/blog/2024/05/my-post", "/blog/{n}/{n}/my-post"],
+    ["/blog/top-10-tips", "/blog/{id}"],
+    ["/p/iphone-15-pro", "/p/{id}"],
+    ["/contact/jane.doe@example.com", "/contact/{email}"],
+    ["/contact/jane%40example.com", "/contact/{id}"],
+    ["/@janedoe", "/{id}"],
+    ["/users/janedoe", "/users/{id}"],
+    ["/users/janedoe/photos", "/users/{id}/photos"],
+    ["/account/settings", "/account/{id}"],
+    ["/u/jane/posts/42", "/u/{id}/posts/{n}"],
+    ["/reset/abcdefghijklmnop", "/reset/{id}"],
+    ["/orders/{n}/items", "/orders/{n}/items"],
+    ["/orders/track", "/orders/{id}"],
+    ["/search?q=secret+thing&page=2", "/search"],
+    ["/page#section-with-token=abc", "/page"],
+    ["/a/b?x=1#y", "/a/b"],
+    ["/docs;jsessionid=ABC123DEF/intro", "/docs/intro"],
+    ["/;jsessionid=XYZ", "/"],
+    ["/files/Annual Report.pdf", "/files/{id}"],
+    ["/files/annual-report.pdf", "/files/annual-report.pdf"],
+    ["/files/IMG_1234.jpg", "/files/{id}"],
+    ["/caf%C3%A9/menu", "/{id}/menu"],
+    ["/caf\u00e9/menu", "/{id}/menu"],
+    ["/a/b,c", "/a/{id}"],
+    ["/a/key=value", "/a/{id}"],
+    ["/a/x+y", "/a/{id}"],
+    ["/t/aBcDeFgHiJkL", "/t/{id}"],
+    ["/t/MyAccountSettings", "/t/{id}"],
+    ["/t/Settings", "/t/settings"],
+    ["/t/FAQ", "/t/faq"],
+    ["/t/abcdefghijklmnopqrstuvwxyz", "/t/{id}"],
+    ["/t/abcdefghijklmnopqrstuvwx", "/t/abcdefghijklmnopqrstuvwx"],
+    ["/t/this-is-a-very-long-slug-of-words-that-goes-on", "/t/{id}"],
+    ["/t/a-reasonably-short-slug-of-plain-words", "/t/a-reasonably-short-slug-of-plain-words"],
+    ["/a/b/c/d/e/f", "/a/b/c/d/e/f"],
+    ["/a/b/c/d/e/f/g", "/a/b/c/d/e/f/{more}"],
+    ["/a/b/c/d/e/f/g/h/12345", "/a/b/c/d/e/f/{more}"],
+    ["/a/b/c/d/e/f/{more}", "/a/b/c/d/e/f/{more}"],
+    ["/a/{more}/b", "/a/{more}"],
+    ["/{id}/{n}/{uuid}/{hex}/{email}", "/{id}/{n}/{uuid}/{hex}/{email}"],
+    ["/a/{evil}", "/a/{id}"],
+    ["/a/{n}x", "/a/{id}"],
+    [
+      "/aaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbb/cccccccccccccccccccccccc-ddddddddddddddd/eeeeeeeeeeeeeeeeeeeeeeee-fffffffffffffff/gggggggggggggggggggggggg-hhhhhhhhhhhhhhh/iiii",
+      "/aaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbb/cccccccccccccccccccccccc-ddddddddddddddd/eeeeeeeeeeeeeeeeeeeeeeee-fffffffffffffff/{more}"
+    ],
+    ["/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc", "/{id}"],
+    ["/..", "/{id}"],
+    ["/a/~jane", "/a/{id}"],
+    ["/a/-", "/a/{id}"],
+    ["help/returns", "/help/returns"]
+  ],
+  "url_vectors": [
+    ["https://www.Example.com/Products/12345?utm=1#x", "example.com", "/products/{n}"],
+    ["http://shop.example.co.uk:8080/a/b", "shop.example.co.uk", "/a/b"],
+    ["https://user:secret@example.com/users/jane", "example.com", "/users/{id}"],
+    ["https://example.com", "example.com", "/"],
+    ["https://example.com?x=1", "example.com", "/"],
+    ["  https://example.com/a  ", "example.com", "/a"],
+    ["https://example.com./a", "example.com", "/a"],
+    ["https://127.0.0.1/admin", null, null],
+    ["https://localhost/x", null, null],
+    ["https://[::1]/x", null, null],
+    ["ftp://example.com/a", null, null],
+    ["javascript:alert(1)", null, null],
+    ["/relative/path", null, null],
+    ["", null, null],
+    ["https://exa mple.com/a", null, null],
+    ["https://xn--caf-dma.example/a", "xn--caf-dma.example", "/a"],
+    ["https://caf\u00e9.example/a", null, null],
+    ["https://example.com:99999/a", null, null],
+    ["file:///etc/passwd", null, null],
+    ["https://-bad.example/a", null, null]
+  ],
+  "status_vectors": [
+    [200, false, "2xx"],
+    [204, false, "2xx"],
+    [301, false, "3xx"],
+    [304, false, "3xx"],
+    [401, false, "401"],
+    [403, false, "403"],
+    [404, false, "404"],
+    [410, false, "404"],
+    [429, false, "429"],
+    [400, false, "4xx"],
+    [418, false, "4xx"],
+    [500, false, "5xx"],
+    [503, false, "5xx"],
+    [null, false, "network_error"],
+    [0, false, "network_error"],
+    [99, false, "network_error"],
+    [600, false, "network_error"],
+    [200, true, "challenge"],
+    [403, true, "challenge"],
+    [null, true, "challenge"]
+  ],
+  "header_vectors": [
+    [
+      {
+        "CF-Mitigated": "challenge",
+        "server": "cloudflare"
+      },
+      "cloudflare"
+    ],
+    [
+      {
+        "server": "cloudflare"
+      },
+      null
+    ],
+    [
+      {
+        "X-DataDome": "protected"
+      },
+      "datadome"
+    ],
+    [
+      {
+        "x-dd-b": "1"
+      },
+      "datadome"
+    ],
+    [
+      {
+        "x-px-block": "1"
+      },
+      "perimeterx"
+    ],
+    [
+      {
+        "X-Iinfo": "1-2-3"
+      },
+      "imperva"
+    ],
+    [
+      {
+        "x-kpsdk-ct": "abc"
+      },
+      "kasada"
+    ],
+    [
+      {
+        "x-amzn-waf-action": "challenge"
+      },
+      "aws_waf"
+    ],
+    [
+      {
+        "Server": "AkamaiGHost"
+      },
+      "akamai"
+    ],
+    [
+      {
+        "server": "nginx",
+        "content-type": "text/html"
+      },
+      null
+    ],
+    [{}, null],
+    [
+      {
+        "set-cookie": "datadome=abc",
+        "authorization": "Bearer x"
+      },
+      null
+    ]
+  ],
+  "rig_vectors": [
+    ["plain", "plain"],
+    ["plain_request", "plain"],
+    ["Headless", "headless"],
+    ["browser", "browser"],
+    ["extension", "extension"],
+    ["", "unknown"],
+    [null, "unknown"],
+    ["stagehand", "unknown"],
+    [" browser ", "browser"]
+  ]
+}

@@ -14,6 +14,8 @@ All notable changes to `agent-commons-sdk`.
 - `sanitize_report_url`, used for every `final_url` the SDK sends. It keeps query parameter names with values replaced by `_` (`?month=_&sort=_`) and drops credentials, fragments, and names that look like an email, number, ID or token.
 - `navigation_suspect`, and a `suspect` field on `goto_goal` results (`soft_404`, `root_redirect`, `fallback_match` or `None`).
 - `FindResult.match_quality` (optional): `exact`, `hub`, `search_fallback`, `home_fallback` or `unmapped`.
+- **Smart router:** `smart_fetch_or_browse` (also `plan_route`) turns a lookup into one plan: `fetch_json`, `fetch_html`, `call_mcp`, `open_headless`, `open_browser` or `hand_to_human`. `execute()` / `aexecute()` run the plain-HTTP plans without a browser and call your `browse_fn` only when the page needs one. Blocked, login-only and geo-locked pages are never fetched or opened; a 401/403/429 or challenge page ends the run.
+- **Fleet telemetry, off by default:** `BeaconReporter` sends `{domain, path_pattern, rig, status_class, bot_manager}` in batches, only when constructed with `enabled=True`. No query strings, cookies, headers, page content or goals. Also `beacon_path_pattern`, `beacon_location`, `beacon_signal`, `beacon_status_class`, `beacon_bot_manager`.
 
 ### Changed
 

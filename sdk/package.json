@@ -32,6 +32,14 @@
     "./stagehand": {
       "types": "./dist/stagehand.d.ts",
       "import": "./dist/stagehand.js"
+    },
+    "./router": {
+      "types": "./dist/smart-router.d.ts",
+      "import": "./dist/smart-router.js"
+    },
+    "./beacon": {
+      "types": "./dist/beacon.d.ts",
+      "import": "./dist/beacon.js"
     }
   },
   "bin": {
