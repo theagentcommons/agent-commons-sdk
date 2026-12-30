@@ -18,6 +18,8 @@ from agent_commons import (
     AgentCommons,
     FindResult,
     PreviousOutcome,
+    RigRate,
+    SitePreflight,
     __version__,
     as_crewai_tools,
     as_openai_agents_tools,
@@ -1012,11 +1014,71 @@ class TestIntegrations(unittest.IsolatedAsyncioTestCase):
         preflight = ac.get_site("https://www.amtrak.com/stations")
         self.assertIsNotNone(preflight)
         self.assertTrue(preflight.mapped if preflight else False)
+        self.assertEqual(preflight.rig_rates if preflight else None, {})
 
         rep = ac.report_outcome("rt2.x", "ok", note="Dismiss cookie modal first")
         self.assertTrue(rep.accepted)
         rep_payload = [p for u, p in seen if u.endswith("/v1/report")][0]
         self.assertEqual((rep_payload or {}).get("note"), "Dismiss cookie modal first")
+
+    def test_site_preflight_rig_rates_parsing_and_malformed_fallback(self) -> None:
+        base: Dict[str, Any] = {
+            "site": "amtrak.com",
+            "mapped": True,
+            "opted_out": False,
+            "way_in": "plain HTTP request works",
+            "access_lanes": {"default_lane": "plain_request"},
+            "agent_files": {"llms_txt": False, "mcp_url": None, "openapi_url": None, "data_endpoints": []},
+            "card_count": 100,
+            "top_pages": [],
+            "summary_md_url": "https://agent-commons.org/p/amtrak.com.md",
+            "took_ms": 9,
+        }
+        parsed = SitePreflight.from_dict(
+            {
+                **base,
+                "rig_rates": {
+                    "plain": {"observations": 12, "ok": 11, "blocked": 0, "ok_rate": 0.917},
+                    "headless": {"observations": "4", "ok": 2, "blocked": 1, "ok_rate": "0.5"},
+                    "bad_entry": "not-a-dict",
+                    "": {"observations": 3, "ok": 3, "blocked": 0, "ok_rate": 1.0},
+                },
+            }
+        )
+        self.assertEqual(
+            parsed.rig_rates["plain"],
+            RigRate(observations=12, ok=11, blocked=0, ok_rate=0.917),
+        )
+        self.assertEqual(
+            parsed.rig_rates["headless"],
+            RigRate(observations=4, ok=2, blocked=1, ok_rate=0.5),
+        )
+        self.assertNotIn("bad_entry", parsed.rig_rates)
+        self.assertNotIn("", parsed.rig_rates)
+
+        for malformed in (None, [], "bad", 42):
+            fallback = SitePreflight.from_dict({**base, "rig_rates": malformed})
+            self.assertEqual(fallback.rig_rates, {})
+
+        ac = AgentCommons(
+            transport=lambda *_a: (
+                200,
+                _json_bytes(
+                    {
+                        **base,
+                        "rig_rates": {
+                            "browser": {"observations": 5, "ok": 5, "blocked": 0, "ok_rate": 1.0}
+                        },
+                    }
+                ),
+            )
+        )
+        site = ac.get_site("amtrak.com")
+        assert site is not None
+        self.assertEqual(
+            site.rig_rates.get("browser"),
+            RigRate(observations=5, ok=5, blocked=0, ok_rate=1.0),
+        )
 
 
 class TestAgentFrameworkTools(unittest.TestCase):

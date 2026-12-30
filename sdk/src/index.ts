@@ -138,6 +138,15 @@ export interface DiscoverResult {
   took_ms: number;
 }
 
+export type RigKind = "plain" | "headless" | "browser" | "extension";
+
+export interface RigRate {
+  observations: number;
+  ok: number;
+  blocked: number;
+  ok_rate: number;
+}
+
 export interface SitePreflight {
   site: string;
   mapped: boolean;
@@ -153,6 +162,7 @@ export interface SitePreflight {
   card_count: number;
   top_pages: Array<{ url: string; title: string }>;
   summary_md_url: string | null;
+  rig_rates?: Partial<Record<RigKind, RigRate>>;
   took_ms: number;
 }
 

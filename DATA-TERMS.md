@@ -17,7 +17,7 @@ facts, and the aggregate numbers returned by the API, the MCP server, and the pa
   are not part of the served data and are never published. See `/privacy`
   (https://agent-commons.org/privacy).
 
-Published thin client SDKs (such as `@theagentcommons/sdk`) are licensed separately under
+Published thin client SDKs (`@theagentcommons/sdk` on npm and `agent-commons-sdk` on PyPI) are licensed separately under
 the Apache License 2.0 to make integrating with the Agent Commons API and MCP straightforward;
 that license covers only those client SDKs and does not grant rights to the Agent Commons
 service, server software, or database.

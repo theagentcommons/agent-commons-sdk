@@ -275,6 +275,72 @@ describe("@theagentcommons/sdk", () => {
     );
   });
 
+  it("parses rig_rates on getSite() and tolerates missing rig_rates", async () => {
+    const client = new AgentCommons({
+      fetch: async (url) => {
+        if (String(url).endsWith("/v1/site/amtrak.com")) {
+          return new Response(
+            JSON.stringify({
+              site: "amtrak.com",
+              mapped: true,
+              opted_out: false,
+              way_in: "plain HTTP request works",
+              access_lanes: { default_lane: "plain_request" },
+              agent_files: {
+                llms_txt: false,
+                mcp_url: null,
+                openapi_url: null,
+                data_endpoints: [],
+              },
+              card_count: 100,
+              top_pages: [],
+              summary_md_url: "https://agent-commons.org/p/amtrak.com.md",
+              rig_rates: {
+                plain: { observations: 12, ok: 11, blocked: 0, ok_rate: 0.917 },
+                headless: { observations: 5, ok: 3, blocked: 2, ok_rate: 0.6 },
+              },
+              took_ms: 8,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            site: "legacy.example",
+            mapped: true,
+            opted_out: false,
+            way_in: "unknown",
+            access_lanes: {},
+            agent_files: {
+              llms_txt: false,
+              mcp_url: null,
+              openapi_url: null,
+              data_endpoints: [],
+            },
+            card_count: 1,
+            top_pages: [],
+            summary_md_url: null,
+            took_ms: 4,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const withRates = await client.getSite("amtrak.com");
+    expect(withRates?.rig_rates?.plain).toEqual({
+      observations: 12,
+      ok: 11,
+      blocked: 0,
+      ok_rate: 0.917,
+    });
+    expect(withRates?.rig_rates?.headless?.blocked).toBe(2);
+    expect(withRates?.rig_rates?.browser).toBeUndefined();
+
+    const withoutRates = await client.getSite("legacy.example");
+    expect(withoutRates?.rig_rates).toBeUndefined();
+  });
+
   it("throws structured AgentCommonsError and returns structured isError results in stdio MCP bridge", async () => {
     const { AgentCommonsError } = await import("../src/index.js");
     const { createStdioMcpServer } = await import("../src/mcp-server.js");

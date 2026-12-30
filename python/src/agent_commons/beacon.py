@@ -131,7 +131,9 @@ def beacon_path_pattern(raw_path: str) -> str:
 
 _BEACON_URL_RE = re.compile(r"https?://([^/?#]*)([^?#]*)", re.IGNORECASE)
 _BEACON_HOST_RE = re.compile(r"([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\.?(?::([0-9]{1,5}))?")
-_BEACON_DOMAIN_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z][a-z0-9-]*[a-z0-9]")
+_BEACON_DOMAIN_RE = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]"
+)
 _BEACON_BAD_CHARS_RE = re.compile(r"[\x00-\x20\x7f\\]")
 
 

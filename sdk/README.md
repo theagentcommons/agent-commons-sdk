@@ -25,11 +25,22 @@ await commons.reportOutcome({
   outcome: "ok",
 });
 
-// Fail-open site overview (/p/<domain>.md):
+// Fail-open site preflight JSON (/v1/site/<domain>) and markdown overview (/p/<domain>.md):
+const site = await commons.getSite("amtrak.com"); // includes access_lanes, agent_files, rig_rates
 const summary = await commons.getSiteSummary("amtrak.com");
 ```
 
 Use `tryFindPageUrl(...)` to fail open (`null` on timeout/network error) so browsing never crashes.
+
+`FindResult` returns `url`, `way_in`, `ready`, `notes`, `fallbacks`, and optional structured metadata when available:
+- `access` — structured lane (`lane`, `recommended_action`, `bot_manager`, `requires_auth`, `observed_at`) and published agent files (`mcp_url`, `openapi_url`, `llms_txt`, `data_endpoints`)
+- `health` — observed reliability counters (`ok_count`, `fail_count`, `verified_at`)
+- `match_quality` — `"exact" | "hub" | "search_fallback" | "home_fallback" | "unmapped"`
+- `template_url` — raw `{slot}` template URL when `url` fell back to a slot-free parent page
+- `shortcut` — highest-value verified browser-skip shortcut (`kind`, `url`, `ready`, `description`)
+- `card_meta` — matched card `url_pattern`, `missing_slots`, `params`, `filters`, and `fields`
+
+`getSite(domain)` returns `SitePreflight | null`, including `access_lanes`, `agent_files`, `top_pages`, and optional `rig_rates` (14-day per-rig `observations`, `ok`, `blocked`, and `ok_rate` for `"plain" | "headless" | "browser" | "extension"`).
 
 ## Playwright browser hook
 
@@ -51,6 +62,8 @@ if (res.outcome === "ok") {
   await hook.reportLast("ok"); // or "wrong_page"
 }
 ```
+
+`404` / `blocked` / `needs_login` are reported automatically, and `retryOnFailure` then opens the next-best URL once. An unreported `ok` is sent with the next `gotoGoal`.
 
 What the hook sends, and what it does not:
 
@@ -160,8 +173,6 @@ Each signal is exactly five fields: `{ domain, path_pattern, rig, status_class, 
 `status_class` is one of `2xx`, `3xx`, `401`, `403`, `404`, `429`, `4xx`, `5xx`, `challenge`, `network_error`. `bot_manager` is a vendor name from a fixed list (or `null`); `beaconBotManager(headers)` derives it from response header names only.
 
 Signals wait in a bounded queue (500 by default; the oldest are dropped) and are posted to `POST /v1/telemetry/beacon` in batches of 50, every 30 seconds, on `flush()` and on `close()`. A failed or rate-limited send is dropped, never retried, and nothing here throws into your code. The service keeps signals only for sites it already maps, and they never hold a page, change a lane or count as outcome reports.
-
-`404` / `blocked` / `needs_login` are reported automatically, and `retryOnFailure` then opens the next-best URL once. An unreported `ok` is sent with the next `gotoGoal`.
 
 ## Stdio MCP CLI
 

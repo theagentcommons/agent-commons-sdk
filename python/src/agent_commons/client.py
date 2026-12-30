@@ -295,6 +295,23 @@ class DiscoverResult:
 
 
 @dataclass(frozen=True)
+class RigRate:
+    observations: int = 0
+    ok: int = 0
+    blocked: int = 0
+    ok_rate: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "RigRate":
+        return cls(
+            observations=_as_int(data.get("observations")),
+            ok=_as_int(data.get("ok")),
+            blocked=_as_int(data.get("blocked")),
+            ok_rate=_as_float(data.get("ok_rate")),
+        )
+
+
+@dataclass(frozen=True)
 class SitePreflight:
     site: str
     mapped: bool
@@ -308,6 +325,7 @@ class SitePreflight:
     card_count: int = 0
     top_pages: List[FallbackPage] = field(default_factory=list)
     summary_md_url: Optional[str] = None
+    rig_rates: Dict[str, RigRate] = field(default_factory=dict)
     took_ms: int = 0
 
     @classmethod
@@ -325,6 +343,16 @@ class SitePreflight:
             for item in (raw_pages if isinstance(raw_pages, list) else [])
             if isinstance(item, dict) and item.get("url")
         ]
+        raw_rates = data.get("rig_rates")
+        rig_rates: Dict[str, RigRate] = (
+            {
+                k: RigRate.from_dict(v)
+                for k, v in raw_rates.items()
+                if isinstance(k, str) and k and isinstance(v, dict)
+            }
+            if isinstance(raw_rates, dict)
+            else {}
+        )
         mcp_raw = af.get("mcp_url")
         openapi_raw = af.get("openapi_url")
         md_raw = data.get("summary_md_url")
@@ -341,6 +369,7 @@ class SitePreflight:
             card_count=_as_int(data.get("card_count")),
             top_pages=pages,
             summary_md_url=str(md_raw) if isinstance(md_raw, str) and md_raw else None,
+            rig_rates=rig_rates,
             took_ms=_as_int(data.get("took_ms")),
         )
 

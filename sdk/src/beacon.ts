@@ -141,7 +141,8 @@ export function beaconPathPattern(rawPath: string): string {
 
 const BEACON_URL_RE = /^https?:\/\/([^/?#]*)([^?#]*)/i;
 const BEACON_HOST_RE = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\.?(?::([0-9]{1,5}))?$/;
-const BEACON_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z][a-z0-9-]*[a-z0-9]$/;
+const BEACON_DOMAIN_RE =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is being rejected.
 const BEACON_BAD_CHARS_RE = /[\u0000-\u0020\u007f\\]/;
 

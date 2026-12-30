@@ -76,6 +76,23 @@ describe("beacon redaction (shared fixture)", () => {
     expect(beaconLocation(null)).toBeNull();
   });
 
+  it("rejects malformed .. and -. domain labels in beaconLocation", () => {
+    for (const bad of [
+      "https://a..example.com/path",
+      "https://a-.example.com/path",
+      "https://a.-b.example.com/path",
+      "https://bad-.example/path",
+      "https://www.-bad.example/path",
+      "https://a.123/path",
+    ]) {
+      expect(beaconLocation(bad), bad).toBeNull();
+    }
+    expect(beaconLocation("https://my-site.co/a")).toEqual({
+      domain: "my-site.co",
+      path_pattern: "/a",
+    });
+  });
+
   it("classifies statuses, rigs and bot-manager headers", () => {
     for (const [status, challenge, expected] of vectors.status_vectors) {
       expect(beaconStatusClass(status, challenge), `${status}/${challenge}`).toBe(expected);

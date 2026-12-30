@@ -59,6 +59,22 @@ class TestBeaconRedaction(unittest.TestCase):
                 self.assertEqual(beacon_location(url), expected)
         self.assertIsNone(beacon_location(None))
 
+    def test_rejects_malformed_domain_labels(self) -> None:
+        for bad in (
+            "https://a..example.com/path",
+            "https://a-.example.com/path",
+            "https://a.-b.example.com/path",
+            "https://bad-.example/path",
+            "https://www.-bad.example/path",
+            "https://a.123/path",
+        ):
+            with self.subTest(bad):
+                self.assertIsNone(beacon_location(bad))
+        self.assertEqual(
+            beacon_location("https://my-site.co/a"),
+            {"domain": "my-site.co", "path_pattern": "/a"},
+        )
+
     def test_status_rig_and_header_vectors(self) -> None:
         for status, challenge, expected in VECTORS["status_vectors"]:
             self.assertEqual(beacon_status_class(status, challenge), expected, (status, challenge))
