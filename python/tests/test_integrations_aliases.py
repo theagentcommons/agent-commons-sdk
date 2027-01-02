@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import sys
 import types
 import unittest
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, get_type_hints
 from unittest import mock
 
 from agent_commons import (
     AGENT_COMMONS_SYSTEM_PROMPT,
     AgentCommons,
+    OutcomeKind,
     as_crewai_tools,
     as_langchain_tools,
     as_openai_agents_tools,
@@ -102,6 +104,99 @@ class TestIntegrationTokenAliases(unittest.IsolatedAsyncioTestCase):
         res = await reg["report_outcome"](outcome="ok")
         self.assertEqual(res, "Reported.")
         self.assertEqual(seen[-1][1]["report_token"], "rt2.full-hmac-token-1")
+
+    async def test_browser_use_0_11_controller_gets_resolved_annotations(self) -> None:
+        """browser-use 0.11.x: ``Controller.action(description, **kwargs)`` builds a pydantic model
+        straight from ``inspect.signature`` and fails on string annotations it cannot resolve."""
+        ac, seen = self._make_client()
+        reg: Dict[str, Any] = {}
+        described: Dict[str, str] = {}
+        annotations: Dict[str, Dict[str, Any]] = {}
+
+        class _Controller011:
+            def action(self, description: str, **kwargs: Any):
+                def _decorator(fn: Any):
+                    params = inspect.signature(fn).parameters
+                    for name, param in params.items():
+                        if isinstance(param.annotation, str):
+                            # What pydantic's create_model does with "Optional[OutcomeKind]".
+                            raise TypeError(
+                                f"`{fn.__name__}_Params` is not fully defined; "
+                                f"unresolved annotation {param.annotation!r} on {name}"
+                            )
+                    annotations[fn.__name__] = {n: p.annotation for n, p in params.items()}
+                    described[fn.__name__] = description
+
+                    # 0.11.x replaces the function with a kwargs-only wrapper.
+                    async def normalized(**call_kwargs: Any) -> Any:
+                        return await fn(**call_kwargs)
+
+                    reg[fn.__name__] = normalized
+                    return normalized
+
+                return _decorator
+
+        controller = _Controller011()
+        self.assertIs(register_browser_use_tools(controller, ac), controller)
+        self.assertEqual(sorted(reg), ["find_page_url", "report_outcome"])
+        self.assertEqual(annotations["find_page_url"]["goal"], str)
+        self.assertEqual(annotations["find_page_url"]["site"], Optional[str])
+        self.assertEqual(annotations["find_page_url"]["previous_outcome"], Optional[OutcomeKind])
+        self.assertEqual(annotations["report_outcome"]["outcome"], Optional[OutcomeKind])
+        self.assertIn("BEFORE browsing", described["find_page_url"])
+        self.assertIn("needs_login", described["report_outcome"])
+
+        out = await reg["find_page_url"](site="amtrak.com", goal="train status")
+        self.assertIn("Report alias: r1", out)
+        self.assertEqual(await reg["report_outcome"](report_token="r1", outcome="ok"), "Reported.")
+        self.assertEqual(seen[-1][1]["report_token"], "rt2.full-hmac-token-1")
+
+    async def test_browser_use_1_0_tools_signature_still_registers(self) -> None:
+        """browser-use 1.0.x: ``Tools.action(description='', param_model=None, domains=None,
+        allowed_domains=None, **kwargs)`` resolves type hints itself and keeps the function."""
+        ac, seen = self._make_client()
+        reg: Dict[str, Any] = {}
+        described: Dict[str, str] = {}
+
+        class _Tools10:
+            def action(
+                self,
+                description: str = "",
+                param_model: Any = None,
+                domains: Optional[List[str]] = None,
+                allowed_domains: Optional[List[str]] = None,
+                **kwargs: Any,
+            ):
+                def _decorator(fn: Any):
+                    hints = get_type_hints(fn)
+                    self_check.assertEqual(hints["return"], str)
+                    self_check.assertNotIn(str, {type(h) for h in hints.values()})
+                    reg[fn.__name__] = fn
+                    described[fn.__name__] = description
+                    return fn
+
+                return _decorator
+
+        self_check = self
+        tools = _Tools10()
+        self.assertIs(register_browser_use_tools(tools, ac), tools)
+        self.assertEqual(sorted(reg), ["find_page_url", "report_outcome"])
+        self.assertIn("store_goal=False", described["find_page_url"])
+
+        out = await reg["find_page_url"](site="amtrak.com", goal="train status")
+        self.assertIn("Report alias: r1", out)
+        # Plan B through the alias, then the shorthand report of the latest lookup.
+        out2 = await reg["find_page_url"](
+            site="amtrak.com", goal="train status", previous_token="r1", previous_outcome="404"
+        )
+        self.assertIn("Report alias: r2", out2)
+        find_payloads = [p for url, p in seen if url.endswith("/v1/find")]
+        self.assertEqual(
+            find_payloads[-1]["previous"],
+            {"report_token": "rt2.full-hmac-token-1", "outcome": "404"},
+        )
+        self.assertEqual(await reg["report_outcome"](outcome="ok"), "Reported.")
+        self.assertEqual(seen[-1][1]["report_token"], "rt2.full-hmac-token-2")
 
     def test_crewai_openai_and_langchain_tools_support_aliases_and_required_goal(self) -> None:
         ac, seen = self._make_client()

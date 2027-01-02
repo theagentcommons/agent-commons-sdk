@@ -2,7 +2,18 @@
 
 All notable changes to `agent-commons-sdk`.
 
-## 0.3.0 (unreleased)
+## 0.3.1
+
+### Added
+
+- `get_me()` / `aget_me()` and `MeResult`: plan, tier, cold-lookup limits and usage for your API key (`GET /v1/me`).
+- `FindResult.access` and `FindResult.health` are now `FindAccess` and `FindHealth`, with typed properties (`access.lane`, `access.recommended_action`, `access.http_status`, `access.probe_method`, `health.ok_count`, ...). Both are still dicts, so existing `access["lane"]` code is unaffected.
+
+### Fixed
+
+- `register_browser_use_tools` failed on browser-use 0.11.x with `PydanticUserError: find_page_url_Params is not fully defined`. It now works on 0.11.x and 1.0.x.
+
+## 0.3.0
 
 ### Added
 

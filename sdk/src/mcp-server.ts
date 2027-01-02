@@ -127,7 +127,7 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
           previous: args.previous,
         });
         const lines = [
-          `URL: ${r.url}${r.ready ? "" : " (fill remaining {slots})"}`,
+          `URL: ${r.url}${r.template_url ? " (slot-free parent page; see Template)" : ""}`,
           `Way in: ${r.way_in}`,
         ];
         if (r.shortcut) {
@@ -135,7 +135,9 @@ export function createStdioMcpServer(client: AgentCommons, version = "0.0.0"): M
             `Shortcut (${r.shortcut.kind}): ${r.shortcut.url} (${r.shortcut.description})`,
           );
         }
-        if (r.template_url) lines.push(`Template: ${r.template_url}`);
+        if (r.template_url) {
+          lines.push(`Template (fill the {slots} if you know them): ${r.template_url}`);
+        }
         if (r.notes) lines.push(`Notes: ${r.notes}`);
         if (r.fallbacks.length > 0) {
           lines.push("Fallbacks:");

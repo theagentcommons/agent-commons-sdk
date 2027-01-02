@@ -2,7 +2,18 @@
 
 All notable changes to `@theagentcommons/sdk`.
 
-## 0.3.0 (unreleased)
+## 0.3.1
+
+### Added
+
+- `getMe()` and the `MeResult` type: plan, tier, cold-lookup limits and usage for your API key (`GET /v1/me`).
+- `FindAccess.http_status` and `FindAccess.probe_method`: exact HTTP probe status code (e.g. `200`, `403`, `999`) and probe method (`"plain_http"`, `"robots_disallow"`, `"fleet_browser_report"`).
+
+### Fixed
+
+- MCP CLI: `find_page_url` showed its "fill the {slots}" hint only when `ready` was `false`, which the service no longer sends. The hint now appears whenever the answer has a `template_url`.
+
+## 0.3.0
 
 ### Added
 

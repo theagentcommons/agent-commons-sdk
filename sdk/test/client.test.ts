@@ -430,4 +430,167 @@ describe("@theagentcommons/sdk", () => {
       await mcpServer.close();
     }
   });
+
+  it("types access, health and template_url on FindResult and returns /v1/me from getMe()", async () => {
+    const { AgentCommonsError } = await import("../src/index.js");
+    const calls: Array<{ url: string; method: string; auth: string | undefined }> = [];
+    let meStatus = 200;
+    const client = new AgentCommons({
+      apiKey: "ac_live_testkey",
+      fetch: async (input, init) => {
+        const url = String(input);
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        calls.push({ url, method: init?.method ?? "GET", auth: headers.authorization });
+        if (url.endsWith("/v1/me")) {
+          if (meStatus !== 200) {
+            return new Response(JSON.stringify({ error: "missing or invalid API key" }), {
+              status: meStatus,
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              key_prefix: "ac_live_test",
+              tier: "contributor",
+              plan: "starter",
+              lookups_30d: 40,
+              reports_30d: 20,
+              report_rate: 0.5,
+              contributor_boost: true,
+              cold_limit_per_min: 60,
+              daily_cold_quota: null,
+              monthly_cold_quota: 10000,
+              cold_used_today: 7,
+              cold_used_this_month: 321,
+              pricing_url: "https://agent-commons.org/try#pricing",
+              billing_portal_url: "https://agent-commons.org/v1/billing/portal",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            site: "example.com",
+            mapped: true,
+            way_in: "plain HTTP request works",
+            url: "https://example.com/orders",
+            ready: true,
+            notes: "",
+            fallbacks: [],
+            report_token: "rt2.tok",
+            report_url: "https://agent-commons.org/r/rt2.tok/ok",
+            cached: true,
+            took_ms: 9,
+            match_quality: "hub",
+            template_url: "https://example.com/orders/{order_id}",
+            access: {
+              lane: "plain_request",
+              recommended_action: "plain_request",
+              bot_manager: null,
+              requires_auth: false,
+              observed_at: "2026-12-28T00:00:00.000Z",
+              mcp_url: null,
+              openapi_url: null,
+              llms_txt: true,
+              data_endpoints: [],
+            },
+            health: { ok_count: 4, fail_count: 1, verified_at: "2026-12-27T00:00:00.000Z" },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const hit = await client.findPageUrl({ site: "example.com", goal: "see order 123" });
+    expect(hit.access?.recommended_action).toBe("plain_request");
+    expect(hit.access?.llms_txt).toBe(true);
+    expect(hit.health?.ok_count).toBe(4);
+    expect(hit.health?.verified_at).toBe("2026-12-27T00:00:00.000Z");
+    expect(hit.template_url).toBe("https://example.com/orders/{order_id}");
+
+    const me = await client.getMe();
+    expect(calls.at(-1)).toEqual({
+      url: "https://agent-commons.org/v1/me",
+      method: "GET",
+      auth: "Bearer ac_live_testkey",
+    });
+    expect(me.plan).toBe("starter");
+    expect(me.tier).toBe("contributor");
+    expect(me.cold_limit_per_min).toBe(60);
+    expect(me.daily_cold_quota).toBeNull();
+    expect(me.monthly_cold_quota).toBe(10000);
+    expect(me.cold_used_today).toBe(7);
+    expect(me.cold_used_this_month).toBe(321);
+    expect(me.contributor_boost).toBe(true);
+    expect(me.pricing_url).toBe("https://agent-commons.org/try#pricing");
+    expect(me.billing_portal_url).toBe("https://agent-commons.org/v1/billing/portal");
+
+    meStatus = 401;
+    const err = await client.getMe().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AgentCommonsError);
+    expect((err as InstanceType<typeof AgentCommonsError>).status).toBe(401);
+    expect((err as InstanceType<typeof AgentCommonsError>).endpoint).toBe("/v1/me");
+    expect((err as InstanceType<typeof AgentCommonsError>).reason).toBe(
+      "missing or invalid API key",
+    );
+  });
+
+  it("stdio MCP find_page_url keys its template hint on template_url, not ready", async () => {
+    const { createStdioMcpServer } = await import("../src/mcp-server.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+
+    let templateUrl: string | null = "https://example.com/orders/{order_id}";
+    const client = new AgentCommons({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            site: "example.com",
+            mapped: true,
+            way_in: "plain HTTP request works",
+            url: "https://example.com/orders",
+            ready: true,
+            notes: "",
+            fallbacks: [],
+            report_token: "rt2.tok",
+            report_url: "https://agent-commons.org/r/rt2.tok/ok",
+            cached: true,
+            took_ms: 9,
+            template_url: templateUrl,
+          }),
+          { status: 200 },
+        ),
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcpServer = createStdioMcpServer(client, "0.3.0");
+    const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
+    await mcpServer.connect(serverTransport);
+    await mcpClient.connect(clientTransport);
+    const textOf = async () => {
+      const res = await mcpClient.callTool({
+        name: "find_page_url",
+        arguments: { site: "example.com", goal: "see order 123" },
+      });
+      return (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+    };
+
+    try {
+      // ready is true, yet the page is a slot-free parent: the hint must still appear.
+      const withTemplate = await textOf();
+      expect(withTemplate).toContain(
+        "URL: https://example.com/orders (slot-free parent page; see Template)",
+      );
+      expect(withTemplate).toContain(
+        "Template (fill the {slots} if you know them): https://example.com/orders/{order_id}",
+      );
+
+      templateUrl = null;
+      const withoutTemplate = await textOf();
+      expect(withoutTemplate).toContain("URL: https://example.com/orders\n");
+      expect(withoutTemplate).not.toContain("Template");
+      expect(withoutTemplate).not.toContain("{slots}");
+    } finally {
+      await mcpClient.close();
+      await mcpServer.close();
+    }
+  });
 });

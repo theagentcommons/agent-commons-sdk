@@ -183,6 +183,10 @@ export interface FindAccess {
   lane: string;
   recommended_action: string;
   bot_manager: string | null;
+  /** HTTP status code observed on the site's plain-HTTP homepage probe (e.g. 200, 403, 999), when recorded. */
+  http_status?: number | null;
+  /** How the access lane was observed: `"plain_http"`, `"robots_disallow"`, or `"fleet_browser_report"`. */
+  probe_method?: string | null;
   requires_auth: boolean;
   observed_at: string | null;
   mcp_url: string | null;
@@ -236,6 +240,29 @@ export interface FindResult {
   shortcut?: FindShortcut | null;
   /** Compact UI filters, fields, params, and missing_slots on the matched card. */
   card_meta?: FindCardMeta | null;
+}
+
+/**
+ * Status of the API key in use (`GET /v1/me`). For the limit and usage fields, `null` means
+ * "no limit"; fields marked optional are absent on servers that predate them.
+ */
+export interface MeResult {
+  key_prefix: string;
+  /** `"free"`, a paid plan name, or `"internal"`. */
+  plan: string;
+  tier: "free" | "contributor" | "internal" | (string & {});
+  cold_limit_per_min: number | null;
+  daily_cold_quota: number | null;
+  monthly_cold_quota?: number | null;
+  cold_used_today: number | null;
+  cold_used_this_month?: number | null;
+  /** True when reporting outcomes has earned this key a higher limit. */
+  contributor_boost: boolean;
+  lookups_30d: number;
+  reports_30d: number;
+  report_rate: number;
+  pricing_url?: string | null;
+  billing_portal_url?: string | null;
 }
 
 export interface ReportResult {
@@ -452,6 +479,22 @@ export class AgentCommons {
         reason: err instanceof Error ? err.message : "network error",
       };
     }
+  }
+
+  /**
+   * Plan, limits and usage for this client's API key (`GET /v1/me`). Needs `apiKey`; throws
+   * `AgentCommonsError` on any HTTP error (401 without a valid key).
+   */
+  async getMe(): Promise<MeResult> {
+    const res = await this.fetchImpl(`${this.baseUrl}/v1/me`, {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw buildHttpError("/v1/me", res, text);
+    }
+    return (await res.json()) as MeResult;
   }
 
   /** Fetch fast JSON preflight metadata (`GET /v1/site/<domain>`) for a site; fails open to null. */

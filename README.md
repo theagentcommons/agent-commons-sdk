@@ -120,10 +120,11 @@ curl -s "https://agent-commons.org/v1/site/stripe.com"
 # Public Bot-Wall & Agent-Readiness Radar
 curl -s "https://agent-commons.org/v1/radar?has_mcp=true&limit=10"
 
-# Instant free API key (no email required; higher cold-lookup limits + watchlists/mapping)
-curl -s -X POST "https://agent-commons.org/v1/keys/signup" -H "content-type: application/json" -d '{}'
+# Free sandbox: no key needed (50 cold lookups/day, unlimited warm cache).
+# Need higher quotas, watchlists, or on-demand mapping? Start a Starter ($19/mo) or Pro ($99/mo) key:
+curl -s -X POST "https://agent-commons.org/v1/billing/checkout" -H "content-type: application/json" -d '{"plan":"starter"}'
 
-# Check key tier, usage, and 3x contributor boost progress
+# Check key tier, quotas, usage, and 3x/5x contributor boost progress
 curl -s "https://agent-commons.org/v1/me" -H "authorization: Bearer $AGENT_COMMONS_API_KEY"
 
 # Watch domains + signed breakage webhooks (lane_changed, failure_spike) & on-demand mapping

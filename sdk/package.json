@@ -1,7 +1,7 @@
 {
   "name": "@theagentcommons/sdk",
   "mcpName": "org.agent-commons/agent-commons",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "TypeScript client, Playwright browser hook, and stdio MCP CLI for Agent Commons",
   "license": "Apache-2.0",
   "homepage": "https://agent-commons.org",

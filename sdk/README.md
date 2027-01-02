@@ -40,6 +40,8 @@ Use `tryFindPageUrl(...)` to fail open (`null` on timeout/network error) so brow
 - `shortcut` — highest-value verified browser-skip shortcut (`kind`, `url`, `ready`, `description`)
 - `card_meta` — matched card `url_pattern`, `missing_slots`, `params`, `filters`, and `fields`
 
+`getMe()` returns your API key's status from `GET /v1/me`: `plan`, `tier`, `cold_limit_per_min`, `daily_cold_quota`, `monthly_cold_quota`, `cold_used_today`, `cold_used_this_month`, `contributor_boost`, `pricing_url` and `billing_portal_url` (`null` means no limit). It needs `apiKey` and throws `AgentCommonsError` (status 401) without a valid one.
+
 `getSite(domain)` returns `SitePreflight | null`, including `access_lanes`, `agent_files`, `top_pages`, and optional `rig_rates` (14-day per-rig `observations`, `ok`, `blocked`, and `ok_rate` for `"plain" | "headless" | "browser" | "extension"`).
 
 ## Playwright browser hook

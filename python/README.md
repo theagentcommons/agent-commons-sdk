@@ -27,6 +27,10 @@ ac.report_outcome(hit.report_token, "ok")
 
 For fail-open browsing (never raises on timeout/network errors), use `ac.try_find_page_url(...)`. Async equivalents (`afind_page_url`, `atry_find_page_url`, `areport_outcome`, `aget_site_summary`) run off the event loop via `asyncio.to_thread`.
 
+`hit.access` and `hit.health` are typed: `hit.access.lane`, `hit.access.recommended_action`, `hit.access.requires_auth`, `hit.access.mcp_url`, `hit.access.data_endpoints`, `hit.health.ok_count`, `hit.health.fail_count`, `hit.health.verified_at`. Both are still plain dicts, so `hit.access["lane"]` keeps working. `hit.template_url` is the raw `{slot}` template when `hit.url` is its slot-free parent page.
+
+`ac.get_me()` (async: `aget_me`) returns your API key's status from `GET /v1/me`: `plan`, `tier`, `cold_limit_per_min`, `daily_cold_quota`, `monthly_cold_quota`, `cold_used_today`, `cold_used_this_month`, `contributor_boost`, `pricing_url` and `billing_portal_url` (`None` means no limit, or a server that does not report the field). It needs `api_key` and raises `RuntimeError` without a valid one.
+
 ## Async Playwright hook
 
 Wraps Playwright navigation to look up URLs before opening pages and auto-reports clear failures (`404`, `blocked`, `needs_login`) so broken URLs are held immediately, while leaving semantic outcomes (`ok`, `wrong_page`) to your agent via `report_last()`.

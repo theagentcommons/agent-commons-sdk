@@ -170,6 +170,20 @@ def make_agent_commons_tools(
     return find_page_url, report_outcome
 
 
+_BROWSER_USE_FIND_DESCRIPTION = (
+    "Look up the direct URL and access lane ('Way in:') for a goal on a website BEFORE browsing. "
+    "Pass site='auto' (or omit) to discover the official site. If a previous URL didn't work, pass "
+    "previous_token (or short alias like 'r1') + previous_outcome (+ optional previous_note) to report "
+    "it and get Plan B immediately. Goals are stored redacted by default; pass store_goal=False to opt out."
+)
+
+_BROWSER_USE_REPORT_DESCRIPTION = (
+    "Report whether a URL returned by find_page_url worked: ok, 404, blocked, wrong_page, or needs_login. "
+    "Pass report_token, its short alias (e.g. 'r1'), or omit it to report the most recent lookup. "
+    "Optional note: short semantic gotcha (e.g. 'dismiss ZIP modal first')."
+)
+
+
 def register_browser_use_tools(
     controller: Any,
     client: Optional[AgentCommons] = None,
@@ -178,12 +192,6 @@ def register_browser_use_tools(
     ac = client or AgentCommons(agent="browser-use", rig="browser")
     book = _TokenAliasBook()
 
-    @controller.action(
-        "Look up the direct URL and access lane ('Way in:') for a goal on a website BEFORE browsing. "
-        "Pass site='auto' (or omit) to discover the official site. If a previous URL didn't work, pass "
-        "previous_token (or short alias like 'r1') + previous_outcome (+ optional previous_note) to report "
-        "it and get Plan B immediately. Goals are stored redacted by default; pass store_goal=False to opt out."
-    )
     async def find_page_url(
         site: Optional[str] = None,
         goal: str = "",
@@ -200,11 +208,6 @@ def register_browser_use_tools(
             )
         return _format_find_with_alias(hit, book)
 
-    @controller.action(
-        "Report whether a URL returned by find_page_url worked: ok, 404, blocked, wrong_page, or needs_login. "
-        "Pass report_token, its short alias (e.g. 'r1'), or omit it to report the most recent lookup. "
-        "Optional note: short semantic gotcha (e.g. 'dismiss ZIP modal first')."
-    )
     async def report_outcome(
         report_token: Optional[str] = None,
         outcome: Optional[OutcomeKind] = None,
@@ -219,6 +222,16 @@ def register_browser_use_tools(
             token, resolved_outcome, final_url=final_url, note=note, data_endpoint=data_endpoint
         )
         return _format_report_result(res)
+
+    # This module postpones annotations. browser-use 0.11.x builds a pydantic model straight from
+    # the signature and cannot resolve the resulting strings (e.g. "Optional[OutcomeKind]"), so
+    # hand every version real types and register by calling the decorator after that.
+    for fn, description in (
+        (find_page_url, _BROWSER_USE_FIND_DESCRIPTION),
+        (report_outcome, _BROWSER_USE_REPORT_DESCRIPTION),
+    ):
+        fn.__annotations__ = get_type_hints(fn)
+        controller.action(description)(fn)
 
     return controller
 

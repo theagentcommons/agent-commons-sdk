@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
@@ -156,6 +156,114 @@ class FallbackPage:
     title: str = ""
 
 
+def _opt_str(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
+
+
+def _opt_int(value: Any) -> Optional[int]:
+    """None stays None (the API uses null for "unlimited" / "not applicable")."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class DataEndpoint:
+    url: str
+    kind: str = "json"
+    description: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "DataEndpoint":
+        return cls(
+            url=_as_str(data.get("url")),
+            kind=_as_str(data.get("kind")) or "json",
+            description=_as_str(data.get("description")),
+        )
+
+
+class FindAccess(Dict[str, Any]):
+    """Structured access details on a lookup (``FindResult.access``).
+
+    Still the plain dict the API returned, so ``access["lane"]`` and ``access.get(...)`` keep
+    working; the properties below add typed, always-present reads of the same keys.
+    """
+
+    @property
+    def lane(self) -> str:
+        """``plain_request``, ``bot_blocked``, ``needs_login``, ... or ``unknown``."""
+        return _as_str(self.get("lane")) or "unknown"
+
+    @property
+    def recommended_action(self) -> str:
+        """``plain_request``, ``headless_browser``, ``real_browser``, ``use_site_api``,
+        ``hand_to_user`` or ``try_plain_then_browser``; empty on servers that predate it."""
+        return _as_str(self.get("recommended_action"))
+
+    @property
+    def bot_manager(self) -> Optional[str]:
+        return _opt_str(self.get("bot_manager"))
+
+    @property
+    def http_status(self) -> Optional[int]:
+        """HTTP status code seen on the site's plain-HTTP homepage probe (e.g. 200, 403, 999), if recorded."""
+        return _opt_int(self.get("http_status"))
+
+    @property
+    def probe_method(self) -> Optional[str]:
+        """How the lane was observed (``plain_http``, ``robots_disallow``, ``fleet_browser_report``)."""
+        return _opt_str(self.get("probe_method"))
+
+    @property
+    def requires_auth(self) -> bool:
+        return self.get("requires_auth") is True
+
+    @property
+    def observed_at(self) -> Optional[str]:
+        return _opt_str(self.get("observed_at"))
+
+    @property
+    def mcp_url(self) -> Optional[str]:
+        return _opt_str(self.get("mcp_url"))
+
+    @property
+    def openapi_url(self) -> Optional[str]:
+        return _opt_str(self.get("openapi_url"))
+
+    @property
+    def llms_txt(self) -> bool:
+        return self.get("llms_txt") is True
+
+    @property
+    def data_endpoints(self) -> List[DataEndpoint]:
+        raw = self.get("data_endpoints")
+        return [
+            DataEndpoint.from_dict(item)
+            for item in (raw if isinstance(raw, list) else [])
+            if isinstance(item, dict) and item.get("url")
+        ]
+
+
+class FindHealth(Dict[str, Any]):
+    """Observed reliability of the returned page (``FindResult.health``); also a plain dict."""
+
+    @property
+    def ok_count(self) -> int:
+        return _as_int(self.get("ok_count"))
+
+    @property
+    def fail_count(self) -> int:
+        return _as_int(self.get("fail_count"))
+
+    @property
+    def verified_at(self) -> Optional[str]:
+        """ISO timestamp of the last background check of this page, or None."""
+        return _opt_str(self.get("verified_at"))
+
+
 @dataclass(frozen=True)
 class FindResult:
     site: str
@@ -172,8 +280,11 @@ class FindResult:
     # "exact" | "hub" | "search_fallback" | "home_fallback" | "unmapped"; None on servers that
     # predate the field. The two fallback values mean no page matching the goal was found.
     match_quality: Optional[str] = None
-    access: Optional[Dict[str, Any]] = None
-    health: Optional[Dict[str, Any]] = None
+    # Structured access lane, recommended action and agent-facing interfaces; None on old servers.
+    access: Optional[FindAccess] = None
+    # Outcome counters and last verification time for the returned page; None on old servers.
+    health: Optional[FindHealth] = None
+    # Raw "{slot}" template URL when `url` walked up to a slot-free parent page.
     template_url: Optional[str] = None
     shortcut: Optional[Dict[str, Any]] = None
     card_meta: Optional[Dict[str, Any]] = None
@@ -201,8 +312,8 @@ class FindResult:
             match_quality=(
                 data.get("match_quality") if isinstance(data.get("match_quality"), str) else None
             ),
-            access=data.get("access") if isinstance(data.get("access"), dict) else None,
-            health=data.get("health") if isinstance(data.get("health"), dict) else None,
+            access=FindAccess(data["access"]) if isinstance(data.get("access"), dict) else None,
+            health=FindHealth(data["health"]) if isinstance(data.get("health"), dict) else None,
             template_url=(
                 data.get("template_url") if isinstance(data.get("template_url"), str) else None
             ),
@@ -228,21 +339,6 @@ class ReportResult:
             duplicate=bool(data.get("duplicate", False)),
             held=bool(data.get("held", False)),
             reason=str(raw_reason) if raw_reason is not None else None,
-        )
-
-
-@dataclass(frozen=True)
-class DataEndpoint:
-    url: str
-    kind: str = "json"
-    description: str = ""
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "DataEndpoint":
-        return cls(
-            url=_as_str(data.get("url")),
-            kind=_as_str(data.get("kind")) or "json",
-            description=_as_str(data.get("description")),
         )
 
 
@@ -411,6 +507,54 @@ class BatchFindResult:
             if isinstance(item, dict)
         ]
         return cls(results=items, took_ms=_as_int(data.get("took_ms")))
+
+
+@dataclass(frozen=True)
+class MeResult:
+    """Status of the API key in use (``GET /v1/me``).
+
+    For the limit and usage fields, ``None`` means "no limit" or "not reported by this server".
+    """
+
+    key_prefix: str = ""
+    # "free" | "starter" | "pro" | "internal" (whatever the server reports).
+    plan: str = ""
+    # "free" | "contributor" | "internal".
+    tier: str = ""
+    cold_limit_per_min: Optional[int] = None
+    daily_cold_quota: Optional[int] = None
+    monthly_cold_quota: Optional[int] = None
+    cold_used_today: Optional[int] = None
+    cold_used_this_month: Optional[int] = None
+    # True when reporting outcomes has earned this key a higher limit.
+    contributor_boost: bool = False
+    lookups_30d: int = 0
+    reports_30d: int = 0
+    report_rate: float = 0.0
+    pricing_url: Optional[str] = None
+    billing_portal_url: Optional[str] = None
+    # The full response, for fields newer than this SDK.
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "MeResult":
+        return cls(
+            key_prefix=_as_str(data.get("key_prefix")),
+            plan=_as_str(data.get("plan")),
+            tier=_as_str(data.get("tier")),
+            cold_limit_per_min=_opt_int(data.get("cold_limit_per_min")),
+            daily_cold_quota=_opt_int(data.get("daily_cold_quota")),
+            monthly_cold_quota=_opt_int(data.get("monthly_cold_quota")),
+            cold_used_today=_opt_int(data.get("cold_used_today")),
+            cold_used_this_month=_opt_int(data.get("cold_used_this_month")),
+            contributor_boost=data.get("contributor_boost") is True,
+            lookups_30d=_as_int(data.get("lookups_30d")),
+            reports_30d=_as_int(data.get("reports_30d")),
+            report_rate=_as_float(data.get("report_rate")),
+            pricing_url=_opt_str(data.get("pricing_url")),
+            billing_portal_url=_opt_str(data.get("billing_portal_url")),
+            raw=dict(data),
+        )
 
 
 @dataclass(frozen=True)
@@ -725,6 +869,29 @@ class AgentCommons:
         except Exception as err:
             return ReportResult(accepted=False, reason=str(err) or "network error")
 
+    def get_me(self) -> MeResult:
+        """Plan, limits and usage for this client's API key (GET /v1/me).
+
+        Needs ``api_key``. Raises ``RuntimeError`` on any non-2xx answer (401 without a valid key).
+        """
+        status, raw = self._transport(
+            "GET",
+            f"{self.base_url}/v1/me",
+            self._headers(include_content_type=False),
+            None,
+            self.timeout_s,
+        )
+        if status < 200 or status >= 300:
+            detail = raw.decode("utf-8", errors="replace").strip()[:500]
+            raise RuntimeError(f"Agent Commons /v1/me failed ({status}): {detail}")
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception as err:
+            raise RuntimeError("Agent Commons /v1/me returned invalid JSON") from err
+        if not isinstance(parsed, dict):
+            raise RuntimeError("Agent Commons /v1/me returned unexpected JSON payload")
+        return MeResult.from_dict(parsed)
+
     def get_site(self, site: str) -> Optional[SitePreflight]:
         """Fetch fast JSON preflight metadata (GET /v1/site/<domain>); fails open to None."""
         raw_site = site.strip()
@@ -865,6 +1032,9 @@ class AgentCommons:
             note=note,
             data_endpoint=data_endpoint,
         )
+
+    async def aget_me(self) -> MeResult:
+        return await asyncio.to_thread(self.get_me)
 
     async def aget_site(self, site: str) -> Optional[SitePreflight]:
         return await asyncio.to_thread(self.get_site, site)
